@@ -111,6 +111,7 @@ static struct ulog_backend log_file_be;
 /* Event trail record (see skai_trail.h). 16 bytes x 128 = 2 KB in the same
  * retained region as the text ring, so it survives the same warm resets. */
 #define TRAIL_MAGIC         0x7A11E5E7u   /* fixed nonce: trail layout is valid */
+#define CRASHF_MAGIC        0xC4A5F11Eu   /* fixed nonce: crashf_path is valid */
 #define TRAIL_N             128           /* MUST be power of 2 */
 typedef struct
 {
@@ -131,6 +132,13 @@ static volatile rt_uint32_t ring_tail L2_RET_BSS_SECT(blackbox);   /* flush thre
 static rt_uint32_t trail_magic L2_RET_BSS_SECT(blackbox);
 static volatile rt_uint32_t trail_head L2_RET_BSS_SECT(blackbox);  /* events ever recorded */
 static trail_rec_t trail_buf[TRAIL_N] L2_RET_BSS_SECT(blackbox);
+/* The file the last assert / HardFault / WDT hook wrote. The next boot pushes
+   exactly that file first, without scanning /logs: the scan takes the first
+   crash-marked readdir hit, so an older unsent file could win every boot and
+   today's crash never went out, and reading every file to find the newest
+   trips the 10 s WDT once /logs holds a few hundred files. */
+static rt_uint32_t crashf_magic L2_RET_BSS_SECT(blackbox);
+static char crashf_path[LOG_PATH_MAX] L2_RET_BSS_SECT(blackbox);
 L2_RET_BSS_SECT_END
 
 static volatile rt_uint32_t dropped_bytes;
@@ -584,6 +592,7 @@ static void log_file_emergency_flush(void)
 /* Crash-log auto-push state, consumed by the flush thread below and defined
  * in full further down (next to the /logs scanning helpers). */
 static char pending_crash_path[LOG_PATH_MAX];
+static int pending_is_last_crash;   /* pending came from crashf_path (see set_enabled) */
 static rt_tick_t crash_push_due_tick;
 static void push_pending_crash_log(void);
 
@@ -816,6 +825,23 @@ static void crash_printf(const char *fmt, ...)
     ring_write(line, (size_t)n);
 }
 
+/* Crash-time lead-up: drain what the ring holds, then the event trail, so the
+ * file reads "log -> what happened -> crash block". Must run BEFORE the crash
+ * block is printed: the boot-time scan only finds "=== CRASH:" in the last
+ * CRASH_TAIL_SCAN bytes, and a trail written after it would push it out. Fault
+ * context (IRQ / scheduler frozen): trail_write_fd uses static buffers only. */
+static void crash_flush_lead_up(void)
+{
+    log_file_emergency_flush();
+    if (backend_ready && current_fd >= 0)
+    {
+        trail_write_fd(current_fd, trail_head);
+        memcpy(crashf_path, current_file_path, sizeof(crashf_path));
+        crashf_path[sizeof(crashf_path) - 1] = '\0';
+        crashf_magic = CRASHF_MAGIC;
+    }
+}
+
 /* Tail shared by both crash kinds: who was running and how much heap was
  * left. Heap exhaustion shows up as an allocation-failure assert somewhere
  * unrelated, so the numbers matter more than they look. */
@@ -839,6 +865,7 @@ static rt_err_t log_file_exception_hook(void *context)
      * emergency_flush drains the ring with it), so mark the session cleanly
      * handled: the boot-time silent-reboot net must not also dump the ring. */
     bb_state = BB_STATE_CLEAN;
+    crash_flush_lead_up();
 
     if (f != RT_NULL)
     {
@@ -865,6 +892,7 @@ static void log_file_assert_hook(const char *ex, const char *func,
                                  rt_size_t line)
 {
     bb_state = BB_STATE_CLEAN;   /* captured here; keep the silent-reboot net quiet */
+    crash_flush_lead_up();
     crash_printf("\n=== CRASH: ASSERT ===\n");
     if (func != RT_NULL)
     {
@@ -1150,6 +1178,7 @@ void log_file_push_gesture_miss(void)
  * survival across the reset — deferred until evidence shows it is needed). */
 void log_file_report_wdt(const char *detail)
 {
+    crash_flush_lead_up();
     crash_printf("\n=== CRASH: WATCHDOG ===\n");
     if (detail != RT_NULL)
     {
@@ -1228,8 +1257,11 @@ static void dump_survived_ring(rt_uint32_t tail, rt_uint32_t head)
     /* Hand the file to the existing crash-push path so it reaches the phone THIS
      * boot: find_crashed_log already ran (in set_enabled) before this dump
      * existed, so it won't be picked up otherwise until the next reboot. The
-     * flush thread's own push logic fires once BLE has had time to reconnect. */
-    if (pending_crash_path[0] == '\0')
+     * flush thread's own push logic fires once BLE has had time to reconnect.
+     * It also goes ahead of an OLD file the scan picked (that one stays .log
+     * for a later boot); only the previous session's own crash-hook file,
+     * which already holds this ring plus the fault details, keeps its place. */
+    if (pending_crash_path[0] == '\0' || !pending_is_last_crash)
     {
         rt_strncpy(pending_crash_path, path, sizeof(pending_crash_path) - 1);
         pending_crash_path[sizeof(pending_crash_path) - 1] = '\0';
@@ -1383,10 +1415,31 @@ int log_file_backend_set_enabled(int enable)
         if (!crash_scan_done)
         {
             crash_scan_done = 1;
-            find_crashed_log(current_file_path);
+            if (crashf_magic == CRASHF_MAGIC && crashf_path[0] != '\0' &&
+                strcmp(crashf_path, current_file_path) != 0 &&
+                log_tail_has_crash_marker(crashf_path))
+            {
+                rt_strncpy(pending_crash_path, crashf_path,
+                           sizeof(pending_crash_path) - 1);
+                pending_crash_path[sizeof(pending_crash_path) - 1] = '\0';
+                rt_kprintf("[log_file_be] crash log found: %s (last crash)\n",
+                           pending_crash_path);
+                pending_is_last_crash = 1;
+            }
+            else
+            {
+                find_crashed_log(current_file_path);
+            }
+            crashf_magic = 0;
             crash_push_due_tick = rt_tick_get() +
                                   rt_tick_from_millisecond(CRASH_PUSH_DELAY_MS);
         }
+        /* The flush thread parks on flush_sem with no timeout while the backend
+           is off, and in black-box mode only log volume releases it. Without
+           this kick the silent-reboot dump and the crash push waited for
+           enough new log lines (none at all on a quiet watch), and by then the
+           new boot had overwritten part of the pre-reboot ring. */
+        rt_sem_release(flush_sem);
     }
     else
     {
