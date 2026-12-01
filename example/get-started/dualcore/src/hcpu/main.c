@@ -551,12 +551,29 @@ static uint16_t s_adv_slow = ADV_INTERVAL_SLOW;
 static uint32_t s_adv_fast_window_ms = ADV_FAST_WINDOW_MS;
 static uint32_t s_adv_mid_total_ms = ADV_MID_TOTAL_MS;
 
+/* One GAP peripheral link. Advertising requests come from several threads,
+   but only ble_app_entry rebuilds the controller activity. */
+#define BLE_APP_ADV_REQUEST 0x10000u
+static bool adv_request_pending;
+static bool adv_mouse_mode;
+static bool adv_worker_queued;
+static volatile bool adv_delete_pending;
+static volatile bool bluetooth_broadcasting_status;
+
 static void adv_backoff_start(void);
 static void adv_backoff_stop(void);
 
 void skaiwalk_ble_gap_connected_ind(ble_gap_connect_ind_t *ind)
 {
     skai_trail(TR_BLE, 1, RT_NULL);
+    rt_enter_critical();
+    SkaiWatchSys.gap_conn_state = GAP_CONN_STATE_CONNECTED;
+    adv_request_pending = false;
+    adv_mouse_mode = false;
+    rt_exit_critical();
+    /* A start confirmation can also arrive after this event. */
+    if (bluetooth_broadcasting_status)
+        sibles_advertising_stop(g_app_advertising_context);
     if (phone_device_idx == ind->conn_idx)
     {
         SkaiWatchSys.watch_conn_id = ind->conn_idx;
@@ -571,7 +588,6 @@ void skaiwalk_ble_gap_connected_ind(ble_gap_connect_ind_t *ind)
 
         notify_provider.bluetooth_connection();
     }
-    SkaiWatchSys.gap_conn_state = GAP_CONN_STATE_CONNECTED;
     /* Connected — cancel any pending backoff and reset to FAST so the next
        disconnect starts the quick-reconnect window again. */
     adv_backoff_stop();
@@ -592,13 +608,15 @@ void skaiwalk_ble_gap_update_conn_param_ind(
 void skaiwalk_disconnected_ind(ble_gap_disconnected_ind_t *ind)
 {
     skai_trail(TR_BLE, (uint16_t)((uint16_t)ind->reason << 8), RT_NULL);
+    if (g_app_env.conn_idx != ind->conn_idx)
+        return;
+    SkaiWatchSys.gap_conn_state = GAP_CONN_STATE_DISCONNECTED;
     if (phone_device_idx == ind->conn_idx)
     {
         LOG_I("Disconnected from %d", ind->conn_idx);
         SkaiWatchSys.connected_to_phone = false;
         instruction_list_link_changed(false);
         notification_reply_link(false);
-        SkaiWatchSys.gap_conn_state = GAP_CONN_STATE_DISCONNECTED;
         notify_provider.bluetooth_connection();
         /* 音樂 widget 的操作全部要送回手機 — 連線沒了就不該再擺在那裡讓人按。 */
         {
@@ -622,14 +640,10 @@ void skaiwalk_disconnected_ind(ble_gap_disconnected_ind_t *ind)
         g_ble_perf_is_fast = false;
         g_ble_perf_level = BLE_PERF_SLOW;
         g_phy_2m = false; /* a fresh link starts at 1M (D) */
-
-        /* Advertise FAST for a quick reconnect, then back off to SLOW after
-           ADV_FAST_WINDOW_MS to save radio power. Adv itself auto-restarts
-           (is_auto_restart=1 / main_phone_check) at the FAST interval; the
-           one-shot backoff timer flips it to SLOW. */
-        s_adv_interval = ADV_INTERVAL_FAST;
-        adv_backoff_start();
     }
+    /* A peer can disconnect before it subscribes or becomes phone_device_idx. */
+    adv_backoff_start();
+    ble_app_advertising_start(false, false);
 }
 
 void skaiwalk_ble_mtu_exchange_ind(sibles_mtu_exchange_ind_t *ind)
@@ -1066,7 +1080,6 @@ typedef struct
 } skaiwalk_nvds_mem_init_t;
 
 
-static bool bluetooth_broadcasting_status = false;
 bool get_bluetooth_broadcasting_status(void)
 {
     return bluetooth_broadcasting_status;
@@ -1123,15 +1136,18 @@ void ble_dev_mgr_stop_main_phone_check_timer(void)
     }
 }
 
-/* SOFT one-shot rt_timer callback (runs in the timer thread, so the ~200ms
-   mdelay inside ble_app_advertising_start is allowed here). Advances the tier;
+/* SOFT one-shot rt_timer callback. Advances the tier;
    for FAST->MID it re-arms itself for the MID->SLOW phase, at SLOW it just
    stops (one-shot). No delete/pause of itself → no use-after-free. */
 static void adv_backoff_timer_cb(void *param)
 {
     (void)param;
+    rt_enter_critical();
     if (SkaiWatchSys.gap_conn_state == GAP_CONN_STATE_CONNECTED)
-        return; /* connected — one-shot already expired; nothing to do */
+    {
+        rt_exit_critical();
+        return;
+    }
 
     if (s_adv_tier == 0)
     {
@@ -1140,7 +1156,6 @@ static void adv_backoff_timer_cb(void *param)
         s_adv_interval = s_adv_mid;
         LOG_I("adv backoff -> MID (0x%x, %u ms)", s_adv_interval,
               (unsigned)(s_adv_interval * 5 / 8));
-        ble_app_advertising_start(false, false);
         uint32_t mid_phase =
             (s_adv_mid_total_ms > s_adv_fast_window_ms)
                 ? (s_adv_mid_total_ms - s_adv_fast_window_ms)
@@ -1156,8 +1171,9 @@ static void adv_backoff_timer_cb(void *param)
         s_adv_interval = s_adv_slow;
         LOG_I("adv backoff -> SLOW (0x%x, %u ms)", s_adv_interval,
               (unsigned)(s_adv_interval * 5 / 8));
-        ble_app_advertising_start(false, false);
     }
+    ble_app_advertising_start(false, false);
+    rt_exit_critical();
 }
 
 /* Create the backoff timer ONCE, at a single-threaded point (BLE power-on),
@@ -1179,10 +1195,10 @@ static void adv_backoff_init(void)
    (pre-power-on) is a no-op. Re-armed via stop + SET_TIME + start. */
 static void adv_backoff_start(void)
 {
-    if (adv_backoff_timer == RT_NULL)
-        return;
     s_adv_tier = 0;
     s_adv_interval = ADV_INTERVAL_FAST;
+    if (adv_backoff_timer == RT_NULL)
+        return;
 
     rt_tick_t ticks = rt_tick_from_millisecond(s_adv_fast_window_ms);
     rt_timer_stop(adv_backoff_timer);
@@ -1322,6 +1338,15 @@ MSH_CMD_EXPORT(adv_backoff, BLE advertising interval backoff control);
 
 #endif /* RT_USING_FINSH && !kReleaseMode */
 
+static void ble_app_wake_adv_worker(void)
+{
+    rt_enter_critical();
+    if (adv_request_pending && !adv_worker_queued)
+        adv_worker_queued =
+            rt_mb_send(g_app_env.mb_handle, BLE_APP_ADV_REQUEST) == RT_EOK;
+    rt_exit_critical();
+}
+
 static uint8_t ble_app_advertising_event(uint8_t event, void *context,
                                          void *data)
 {
@@ -1333,13 +1358,16 @@ static uint8_t ble_app_advertising_event(uint8_t event, void *context,
     {
         sibles_adv_evt_startted_t *evt = (sibles_adv_evt_startted_t *)data;
 #if ENABLE_BG_ADV
-        if (!env->is_bg_adv_on)
+        if (evt->status == HL_ERR_NO_ERROR && !env->is_bg_adv_on)
         {
             env->is_bg_adv_on = 1;
             ble_app_bg_advertising_start();
         }
 #endif
-        bluetooth_broadcasting_status = true;
+        bluetooth_broadcasting_status = evt->status == HL_ERR_NO_ERROR;
+        if (bluetooth_broadcasting_status &&
+            SkaiWatchSys.gap_conn_state == GAP_CONN_STATE_CONNECTED)
+            sibles_advertising_stop(g_app_advertising_context);
         if (!is_sleep_mode())
         {
             refresh_ble_mode_btn();
@@ -1358,9 +1386,13 @@ static uint8_t ble_app_advertising_event(uint8_t event, void *context,
         LOG_I("ADV stopped reason %d, mode %d\r", evt->reason, evt->adv_mode);
         break;
     }
+    case SIBLES_ADV_EVT_ADV_DELETED:
+        adv_delete_pending = false;
+        break;
     default:
         break;
     }
+    ble_app_wake_adv_worker();
     return 0;
 }
 
@@ -1377,34 +1409,52 @@ uint8_t sibles_advertising_disc_mode_get()
 #define ENABLE_ADV_SERVICE_UUID 1
 void ble_app_advertising_start(bool mouse_mode, bool pairing_mode)
 {
-    LOG_I("Starting advertising...");
-    app_env_t *env = ble_app_get_env();
-    if (env->is_power_on == false)
+    rt_enter_critical();
+    if (g_app_env.is_power_on &&
+        SkaiWatchSys.gap_conn_state != GAP_CONN_STATE_CONNECTED)
     {
+        if (mouse_mode || pairing_mode)
+            adv_backoff_start();
+        adv_mouse_mode |= mouse_mode;
+        adv_request_pending = true;
+        ble_app_wake_adv_worker();
+    }
+    rt_exit_critical();
+}
+
+/* Only this worker rebuilds the activity. If a controller operation is
+   outstanding, its completion wakes the worker to check the link again. */
+static void ble_app_apply_adv_request(void)
+{
+    rt_enter_critical();
+    adv_worker_queued = false;
+    if (!adv_request_pending || adv_delete_pending ||
+        SkaiWatchSys.gap_conn_state == GAP_CONN_STATE_CONNECTED)
+    {
+        rt_exit_critical();
         return;
     }
-    sibles_advertising_para_t para = {0};
-    uint8_t ret;
-    /* Any explicitly user-initiated advertising wants fast discovery → FAST.
-       Two such flags reach here: pairing_mode, and mouse_mode (device-list
-       pairing passes the pairing flag in arg1/mouse_mode and leaves
-       pairing_mode=false — app_setting_device_list.c:295; app_mainmenu.c:390 /
-       hid_mouse.c also pass mouse_mode=true for genuine HID-mouse advertising).
-       FAST is desirable for all of them (quick connect, whether pairing or as a
-       mouse), so we deliberately treat EITHER flag as "connect now → FAST".
-       Only the effective interval for THIS start is forced. */
-    uint16_t adv_intv =
-        (mouse_mode || pairing_mode) ? ADV_INTERVAL_FAST : s_adv_interval;
-    /* ...and re-arm the backoff so this user-initiated session gets a full FAST
-       window (otherwise the 5s main_phone_check restart, which passes both flags
-       false, could drop it to MID mid-session). Safe — the backoff cb itself
-       calls this with mouse_mode=false, so no recursion. Side effect: entering
-       mouse mode also resets the disconnect backoff to FAST, which is fine
-       (you're actively trying to connect). */
-    if (mouse_mode || pairing_mode)
+
+    uint8_t state = g_app_advertising_context->state;
+    if (state != SIBLES_ADV_STATE_IDLE)
     {
-        adv_backoff_start();
+        if (state == SIBLES_ADV_STATE_READY)
+            adv_delete_pending = true;
+        rt_exit_critical();
+        if (state == SIBLES_ADV_STATE_STARTED)
+            sibles_advertising_stop(g_app_advertising_context);
+        else if (state == SIBLES_ADV_STATE_READY)
+            sibles_advertising_delete(g_app_advertising_context);
+        return;
     }
+
+    bool mouse_mode = adv_mouse_mode;
+    uint16_t adv_intv = s_adv_interval;
+    adv_request_pending = false;
+    adv_mouse_mode = false;
+    rt_exit_critical();
+
+    sibles_advertising_para_t para = {0};
     // Local name
     // char local_name[] = DEFAULT_LOCAL_NAME;
     char local_name[32] = {0};
@@ -1436,20 +1486,15 @@ void ble_app_advertising_start(bool mouse_mode, bool pairing_mode)
     // Set advertising address as static
     para.own_addr_type = GAPM_STATIC_ADDR;
 
-    /* Refresh the bonded-device cache. The targeted-vs-general branching that
-       used to live here was removed — both paths set identical config, and
-       targeted advertising is enforced via sibles_advertising_reconfig +
-       g_target_device_addr down the call chain. pairing_mode and is_bonded
-       now drive the adv interval choice below. */
     ble_gap_addr_t bonded_addr;
-    uint8_t is_bonded = ble_app_get_bonded_device_addr(&bonded_addr);
+    ble_app_get_bonded_device_addr(&bonded_addr);
 
     para.config.adv_mode = SIBLES_ADV_CONNECT_MODE;
     para.config.mode_config.conn_config.duration = 0x0;
     para.config.mode_config.conn_config.interval = adv_intv;
     para.config.max_tx_pwr = 0x7F;
-    // Enable restart after disconnected
-    para.config.is_auto_restart = 1;
+    /* Disconnects request FAST advertising through the same worker. */
+    para.config.is_auto_restart = 0;
     // adv data and rsp data use same data
     // para.config.is_rsp_data_duplicate = 1;
 
@@ -1511,25 +1556,9 @@ void ble_app_advertising_start(bool mouse_mode, bool pairing_mode)
 #endif
     para.evt_handler = ble_app_advertising_event;
 
-    uint8_t curr_conn_idx = g_app_advertising_context->conn_idx;
-
-    // Always tear down any existing ADV activity before re-init. sibles_advertising_init
-    // resets adv_idx to INVALID, so without deleting first, sibles_advertising_start
-    // creates a brand-new GAP activity each call and leaks the previous one — the BLE
-    // stack only has a few activity slots and runs out after a few restarts.
-    sibles_advertising_stop(g_app_advertising_context);
-    rt_thread_mdelay(100);
-    sibles_advertising_delete(g_app_advertising_context);
-    rt_thread_mdelay(100);
-
-    ret = sibles_advertising_init(g_app_advertising_context, &para);
-    sibles_advertising_reconfig(g_app_advertising_context, &para.config);
-    if (ret == SIBLES_ADV_NO_ERR)
-    {
+    if (SkaiWatchSys.gap_conn_state != GAP_CONN_STATE_CONNECTED &&
+        sibles_advertising_init(g_app_advertising_context, &para) == SIBLES_ADV_NO_ERR)
         sibles_advertising_start(g_app_advertising_context);
-    }
-
-    g_app_advertising_context->conn_idx = curr_conn_idx;
 
     /* Name was allocated into rsp_data (scan-response), not adv_data — free the
        block we actually malloc'd or it leaks on every advertising restart. */
@@ -1700,6 +1729,7 @@ void ble_app_entry(void *param)
 #endif
             ble_bass_init(bass_app_callback, g_bass_app_bas_lvl);
 
+            adv_backoff_init();
             env->is_power_on = 1;
             env->conn_para.mtu = 23; /* Default value. */
             ble_app_advertising_start(false, false);
@@ -1709,6 +1739,8 @@ void ble_app_entry(void *param)
             adv_backoff_start();
             ble_dev_mgr_start_main_phone_check_timer(5000);
         }
+        else if (value == BLE_APP_ADV_REQUEST)
+            ble_app_apply_adv_request();
 #ifdef USING_BLE_SERIAL
         else if (value == 0xFF1F)
         {
@@ -1735,6 +1767,9 @@ void ble_app_entry(void *param)
             rt_free(array);
         }
 #endif
+        /* Retry a wake that found the mailbox full, once a slot is free. */
+        if (value != BLE_APP_ADV_REQUEST)
+            ble_app_wake_adv_worker();
     }
 }
 
