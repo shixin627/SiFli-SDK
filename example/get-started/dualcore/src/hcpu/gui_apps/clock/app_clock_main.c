@@ -71,8 +71,8 @@
 #include "bloc_peripheral.h"
 #include "bloc_weather.h"
 #include "lv_ext_resource_manager.h"
-#include "pc_link.h"
 #ifdef APP_WATCH_LITE_OS
+#include "pc_link.h"
 #include "hid_mouse.h"
 #endif
 
@@ -1785,7 +1785,9 @@ rt_int32_t clock_on_pause(void)
     }
     s_face_swipe_catcher = NULL;
     face_shake_disarm(); /* catcher 沒了就收不到 RELEASED,別讓搖晃偵測留在 on */
+#ifdef APP_WATCH_LITE_OS
     pc_touchpad_hide(); /* 開別的 app = 觸控板收起(下次碰錶盤再叫) */
+#endif
     dial_media_header_deinit();
     rt_list_for_each(pos, (&p_app_clock_main->list))
     {
@@ -1811,7 +1813,9 @@ void clock_on_stop(void)
     }
     s_face_swipe_catcher = NULL;
     face_shake_disarm(); /* 同 clock_on_pause:UI 拆了就沒有 RELEASED 來收尾 */
+#ifdef APP_WATCH_LITE_OS
     pc_touchpad_detach();
+#endif
     {
         extern void instruction_list_bar_set_visible(bool visible);
         instruction_list_bar_set_visible(false);

@@ -29,7 +29,9 @@
 #include "ble_hid.h"
 #include "lv_ext_resource_manager.h"
 #include "lv_top_panel.h"
+#ifdef APP_WATCH_LITE_OS
 #include "pc_link.h"
+#endif
 
 extern void refresh_connected_device_label(void);
 #ifndef _MSC_VER

@@ -631,12 +631,14 @@ static void process_lvgl_message(lvgl_msg_t *msg)
         break;
     }
 
+#ifdef APP_WATCH_LITE_OS
     case LVGL_MSG_TYPE_PC_TASKS_RAW:
     {
         extern void pc_link_apply_pending_tasks(void);
         pc_link_apply_pending_tasks();
         break;
     }
+#endif
 
     case LVGL_MSG_TYPE_VOICE_AI_RESULT_RAW:
     {

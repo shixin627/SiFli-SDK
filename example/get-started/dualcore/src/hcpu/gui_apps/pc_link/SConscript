@@ -13,6 +13,6 @@ src = src + Glob('*.c')
 
 LOCAL_CCFLAGS = ''
 
-group = DefineGroup('App_watch_demo', src, depend = [''], CPPPATH = inc, LOCAL_CCFLAGS = LOCAL_CCFLAGS)
+group = DefineGroup('App_watch_demo', src, depend = ['APP_WATCH_LITE_OS'], CPPPATH = inc, LOCAL_CCFLAGS = LOCAL_CCFLAGS)
 
 Return('group')

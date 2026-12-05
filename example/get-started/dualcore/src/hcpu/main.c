@@ -494,8 +494,10 @@ static void skaiwalk_ble_service_init()
     }
 }
 
+#ifdef APP_WATCH_LITE_OS
 /* ble_pc_link_svc.c — the desktop app's data channel next to HID (lite OS). */
 extern void ble_pc_link_svc_init(void);
+#endif
 
 static uint8_t phone_device_idx = 0xFF;
 /* Callers pass (min, max) — the old signature had the parameter names swapped
@@ -1833,7 +1835,9 @@ void ble_app_entry(void *param)
             ble_hid_service_init(&env->hid_data);
 
             skaiwalk_ble_service_init();
+#ifdef APP_WATCH_LITE_OS
             ble_pc_link_svc_init();
+#endif
             audio_profile_service_init();
 #ifdef USING_BLE_SERIAL
             ble_serial_tran_init();
