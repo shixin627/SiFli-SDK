@@ -16,6 +16,9 @@
   gate 掉會連鎖破編譯。改用 `pc_link/lite_os_stubs.c` 把共用模組會呼叫到的 app 入口做成
   「app 沒開」的 no-op,保留原簽名。
 - `lv_app_list_layout.c` 整檔在 lite 下編掉(它 include 已不存在的 app header)。
+- 反過來,lite 專用的程式只在 lite 編:`gui_apps/pc_link/` 整個目錄 `depend = APP_WATCH_LITE_OS`,
+  `hcpu/SConscript` 在非 lite 移除 `ble_pc_link_svc.c`,其餘呼叫點用 `#ifdef` 包起來 ——
+  完整版不多一條 thread / 一個 GATT 服務,也不因 lite 專用宣告而編不過。
 
 ### 2. 錶盤四邊
 
@@ -161,8 +164,8 @@ relay」;第一版走手機中繼,實測挑錯電腦、relay primary 被別台�
 
 - **三指平滑上滑沒做**:要宣告 Windows Precision Touchpad 的 HID descriptor 和 feature report,
   才能串流多指 contact。目前只送一次快捷鍵。這是 stage 2。
-- `g_app_env.conn_idx` 記的是「最後連上的那條」。如果電腦剛好在手機連上、但手機還沒 login 的
-  這段空檔連進來,`set_main_phonepeer_addr` 可能抓錯。實務上 login 在連線後 1 秒內完成。
+- ~~`set_main_phonepeer_addr` 用「最後連上的那條」可能抓錯~~:已改用送 login/bond 的連線
+  (`s_custom_rx_conn`,見 §4)。
 - 手機連著時仍會慢速廣播(2 s),有一點待機功耗代價。
 - instruction list 和 session pager 仍然會被建立,只是走不到,還佔著 heap。之後可以再清。
 - main.bin 從 2.51 MB 降到 2.12 MB。
