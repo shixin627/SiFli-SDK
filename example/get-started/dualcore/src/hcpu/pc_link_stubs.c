@@ -337,10 +337,29 @@ bool ble_hid_mouse_relay_route(void) { return false; }
 /* communicate_parse_skailink.c — owning TU excluded on PC */ void tv_state_apply_pending(void) { }
 /* communicate_parse_skailink.c — owning TU excluded on PC */ void voice_ai_result_apply_pending(void) { }
 /* communicate_parse_skailink.c — owning TU excluded on PC */ void phone_tabs_apply_pending(void) { }
-/* communicate_parse_skailink.c — owning TU excluded on PC */ void pc_tasks_apply_pending(void) { }
+/* communicate_parse_skailink.c — owning TU excluded on PC. Sim `pc_fake 1` hands a fake
+   window list over the same GUI-thread path as the real 0x32 (msh thread → lvgl msg). */
+#include "ui_handler.h"
+static const char *s_sim_pc_tasks;
+void pc_tasks_sim_inject(const char *json)
+{
+    s_sim_pc_tasks = json;
+    lvgl_msg_t msg;
+    msg.type = LVGL_MSG_TYPE_PC_TASKS_RAW;
+    lvgl_send_msg(msg);
+}
+void pc_tasks_apply_pending(void)
+{
+    extern void pc_link_set_tasks_json(const char *json);
+    const char *j = s_sim_pc_tasks;
+    s_sim_pc_tasks = NULL;
+    if (j)
+        pc_link_set_tasks_json(j);
+}
 /* communicate_task.h */ bool commu_send_pc_task_pick(const char *device_id, int index) { (void)device_id; (void)index; return false; }
 /* communicate_task.h */ bool commu_send_pc_tasks_req(void) { return false; }
 /* ble_hid.h */ void BLE_HID_Keyboard_Combo(uint8_t modifier, uint8_t key) { (void)modifier; (void)key; }
+/* ble_hid.h */ void BLE_HID_Keyboard_Key(uint8_t usage, bool down) { (void)usage; (void)down; }
 /* ble_hid.h */ void BLE_HID_Mouse_Move(int8_t dx, int8_t dy) { (void)dx; (void)dy; }
 
 /* Radio/DFU adapter: notification parsing itself runs unchanged on PC. */

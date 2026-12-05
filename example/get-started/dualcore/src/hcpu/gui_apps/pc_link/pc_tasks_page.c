@@ -6,6 +6,11 @@
  * Mission Control) and lists the same windows here as a curved, centre-snapping
  * list in the instruction-list style. Tapping a row brings that window to the
  * front on the computer; leaving the page closes the multitask view again.
+ *
+ * The same page also slides up over the trackpad when its bottom bar is pulled
+ * up (pc_tasks_overlay_pull): it is re-parented onto lv_layer_top() for as long
+ * as it is up, and closing it (pull it back down from the top of the list, or pick
+ * a window) drops back to the trackpad, not the face.
  */
 #include <rtthread.h>
 #include <string.h>
@@ -31,6 +36,20 @@ static lv_obj_t *s_header = NULL;
 static lv_obj_t *s_empty = NULL;
 static lv_obj_t *s_empty_hint = NULL;
 static bool s_active;
+
+/* over-the-trackpad mode */
+#define OVL_OPEN_PX 90     /* pulled up at least this far = open on release */
+#define OVL_CLOSE_PX 110   /* pulled down at least this far = close on release */
+#define OVL_SLOP_PX 16
+#define OVL_ANIM_MS 220
+static lv_obj_t *s_home_parent = NULL; /* the tile the page normally lives on */
+static bool s_ovl;       /* re-parented onto the top layer */
+static bool s_ovl_open;  /* settled fully up */
+static bool s_ovl_drag;  /* this press is pulling the list back down */
+static bool s_ovl_drag_ok;
+static lv_coord_t s_ovl_press_y;
+
+static void ovl_close(bool anim);
 
 /* Bend rows toward the round display edge and fade them away from the centre —
    the same look as the instruction list. Parabolic approximation of a circle. */
@@ -69,6 +88,14 @@ static void row_click_cb(lv_event_t *e)
 {
     int index = (int)(intptr_t)lv_event_get_user_data(e);
     LOG_I("pick window %d", index);
+    if (s_ovl)
+    {
+        if (s_ovl_drag)
+            return; /* that press was a pull-down, not a pick */
+        pc_link_pick_task(index);
+        ovl_close(true); /* over the trackpad: back to the trackpad */
+        return;
+    }
     pc_link_pick_task(index);
     /* The window is now in front on the computer; drop back to the face. */
     app_clock_status_bar_return_home();
@@ -85,7 +112,8 @@ static lv_obj_t *row_create(lv_obj_t *parent, int index, const pc_task_t *t)
     lv_obj_set_style_bg_color(row, lv_color_hex(0x48484A), LV_STATE_PRESSED);
     lv_obj_set_style_pad_hor(row, 36, 0);
     lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLL_CHAIN_VER |
+                             LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_event_cb(row, row_click_cb, LV_EVENT_SHORT_CLICKED,
                         (void *)(intptr_t)index);
 
@@ -167,6 +195,182 @@ static void tasks_changed_cb(void)
     page_refresh();
 }
 
+/* -------------------------------------------------------------------------- */
+/* over the trackpad                                                          */
+/* -------------------------------------------------------------------------- */
+
+static void ovl_y_exec_cb(void *obj, int32_t v)
+{
+    lv_obj_set_y((lv_obj_t *)obj, (lv_coord_t)v);
+}
+
+/* Put the page back on its tile, as if it had never left. */
+static void ovl_restore(void)
+{
+    if (!s_ovl)
+        return;
+    s_ovl = s_ovl_open = s_ovl_drag = false;
+    if (!s_page || !lv_obj_is_valid(s_page))
+        return;
+    lv_anim_del(s_page, ovl_y_exec_cb);
+    lv_obj_clear_flag(s_page, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_opa(s_page, LV_OPA_TRANSP, 0);
+    if (s_home_parent && lv_obj_is_valid(s_home_parent))
+    {
+        lv_obj_set_parent(s_page, s_home_parent);
+        lv_obj_set_y(s_page, 0);
+    }
+    else
+    {
+        /* Its tile went away while it was up: don't leave it on the top layer. */
+        lv_obj_del(s_page);
+        s_page = s_list = s_header = s_empty = s_empty_hint = NULL;
+    }
+}
+
+static void ovl_hidden_ready_cb(lv_anim_t *a)
+{
+    (void)a;
+    ovl_restore();
+}
+
+static void ovl_open_ready_cb(lv_anim_t *a)
+{
+    (void)a;
+    s_ovl_open = true;
+}
+
+static void ovl_animate(lv_coord_t to, lv_anim_ready_cb_t ready)
+{
+    lv_anim_del(s_page, ovl_y_exec_cb);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_page);
+    lv_anim_set_exec_cb(&a, ovl_y_exec_cb);
+    lv_anim_set_values(&a, lv_obj_get_y(s_page), to);
+    lv_anim_set_time(&a, OVL_ANIM_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_ready_cb(&a, ready);
+    lv_anim_start(&a);
+}
+
+/* Lift the page off its tile onto the top layer, parked just below the screen. */
+static bool ovl_begin(void)
+{
+    if (s_ovl)
+        return true;
+    if (!s_page || !lv_obj_is_valid(s_page))
+        return false;
+    s_ovl = true;
+    s_ovl_open = s_ovl_drag = false;
+    lv_obj_set_parent(s_page, lv_layer_top());
+    lv_obj_move_foreground(s_page);
+    lv_obj_set_style_bg_color(s_page, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_page, LV_OPA_COVER, 0);
+    lv_obj_add_flag(s_page, LV_OBJ_FLAG_CLICKABLE); /* own the empty space too */
+    lv_obj_set_y(s_page, LV_VER_RES_MAX);
+    page_refresh(); /* already up to date, but scrolled to the top again */
+    return true;
+}
+
+static void ovl_close(bool anim)
+{
+    if (!s_ovl)
+        return;
+    pc_tasks_page_on_leave(); /* closes the computer's multitask view */
+    if (anim && s_page && lv_obj_is_valid(s_page))
+    {
+        s_ovl_open = false;
+        ovl_animate(LV_VER_RES_MAX, ovl_hidden_ready_cb);
+    }
+    else
+    {
+        ovl_restore();
+    }
+}
+
+void pc_tasks_overlay_pull(int up_px, int released)
+{
+    if (s_ovl_open)
+        return;
+    if (!ovl_begin())
+        return;
+    if (up_px < 0)
+        up_px = 0;
+    if (up_px > LV_VER_RES_MAX)
+        up_px = LV_VER_RES_MAX;
+    if (!released)
+    {
+        lv_anim_del(s_page, ovl_y_exec_cb);
+        lv_obj_set_y(s_page, LV_VER_RES_MAX - up_px);
+        return;
+    }
+    if (up_px >= OVL_OPEN_PX)
+    {
+        LOG_I("tasks over trackpad: open");
+        pc_tasks_page_on_enter(); /* same as the face's bottom page */
+        ovl_animate(0, ovl_open_ready_cb);
+    }
+    else
+    {
+        ovl_animate(LV_VER_RES_MAX, ovl_hidden_ready_cb);
+    }
+}
+
+void pc_tasks_overlay_close(bool anim)
+{
+    ovl_close(anim);
+}
+
+bool pc_tasks_overlay_open(void)
+{
+    return s_ovl;
+}
+
+/* Pull the open list back down from its top (or from the empty page) = close. */
+static void ovl_press_cb(lv_event_t *e)
+{
+    if (!s_ovl_open)
+        return;
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *indev = lv_indev_get_act();
+    if (!indev)
+        return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+
+    if (code == LV_EVENT_PRESSED)
+    {
+        s_ovl_press_y = p.y;
+        s_ovl_drag = false;
+        s_ovl_drag_ok = lv_obj_has_flag(s_list, LV_OBJ_FLAG_HIDDEN) ||
+                        lv_obj_get_scroll_y(s_list) <= 0;
+    }
+    else if (code == LV_EVENT_PRESSING)
+    {
+        lv_coord_t dy = p.y - s_ovl_press_y;
+        if (!s_ovl_drag && s_ovl_drag_ok && dy > OVL_SLOP_PX)
+            s_ovl_drag = true;
+        if (s_ovl_drag)
+            lv_obj_set_y(s_page, dy > OVL_SLOP_PX ? dy - OVL_SLOP_PX : 0);
+    }
+    else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST)
+    {
+        if (!s_ovl_drag)
+            return;
+        if (lv_obj_get_y(s_page) >= OVL_CLOSE_PX)
+        {
+            LOG_I("tasks over trackpad: close");
+            ovl_close(true);
+        }
+        else
+        {
+            ovl_animate(0, NULL);
+        }
+        /* s_ovl_drag stays set until the next press: it eats this press's click. */
+    }
+}
+
 lv_obj_t *pc_tasks_page_create(lv_obj_t *tile)
 {
     s_page = lv_obj_create(tile);
@@ -200,6 +404,7 @@ lv_obj_t *pc_tasks_page_create(lv_obj_t *tile)
     /* At the top, a further downward drag chains to the tileview = back home. */
     lv_obj_add_flag(s_list, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
     lv_obj_add_event_cb(s_list, list_scroll_cb, LV_EVENT_SCROLL, NULL);
+    lv_obj_add_flag(s_list, LV_OBJ_FLAG_EVENT_BUBBLE);
 
     s_empty = lv_label_create(s_page);
     lv_obj_set_width(s_empty, 340);
@@ -215,6 +420,10 @@ lv_obj_t *pc_tasks_page_create(lv_obj_t *tile)
     lv_obj_set_style_text_font(s_empty_hint, LV_EXT_FONT_GET(get_system_font_size(-1)), 0);
     lv_obj_set_style_text_color(s_empty_hint, lv_color_hex(0x8E8E93), 0);
     lv_obj_align(s_empty_hint, LV_ALIGN_CENTER, 0, 30);
+
+    lv_obj_add_event_cb(s_page, ovl_press_cb, LV_EVENT_ALL, NULL);
+    s_home_parent = tile;
+    s_ovl = s_ovl_open = false;
 
     pc_link_set_tasks_listener(tasks_changed_cb);
     s_active = false;

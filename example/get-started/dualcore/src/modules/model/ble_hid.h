@@ -300,6 +300,8 @@ bool BLE_HID_Mouse_Touch_Release(uint16_t x, uint16_t y);
 void BLE_HID_Send_String(const char *str);
 void BLE_HID_Keyboard_Multitask(bool state);
 void BLE_HID_Keyboard_Combo(uint8_t modifier, uint8_t key);
+/** Press (down) or release one key / modifier and send the report right away. */
+void BLE_HID_Keyboard_Key(uint8_t usage, bool down);
 void BLE_HID_keyboard_Shift(bool state);
 void BLE_HID_keyboard_go_home(void);
 void BLE_HID_computer_zoom(uint8_t device, bool state);

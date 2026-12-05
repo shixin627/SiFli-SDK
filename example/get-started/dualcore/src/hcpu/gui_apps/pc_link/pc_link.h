@@ -59,6 +59,13 @@ void pc_link_multitask_enter(void);
  *  closed the view when it activated that window). */
 void pc_link_multitask_exit(void);
 
+/** Trackpad bottom bar dragged sideways: the computer's app switcher
+    (Alt+Tab / Cmd+Tab held). begin opens it with the 2nd app selected (false =
+    no computer); step(+1/-1) moves the selection; end switches to it. */
+bool pc_link_app_switch_begin(void);
+void pc_link_app_switch_step(int dir);
+void pc_link_app_switch_end(void);
+
 /* ---- window list ---------------------------------------------------------- */
 int pc_link_task_count(void);
 const pc_task_t *pc_link_task(int index);
@@ -79,15 +86,22 @@ void pc_link_set_tasks_listener(void (*cb)(void));
 void pc_touchpad_attach(lv_obj_t *face_container);
 void pc_touchpad_detach(void);
 bool pc_touchpad_visible(void);
-/** Tap on the bare face: computer connected → mouse-mode trackpad driving it;
-    otherwise a short "not connected" hint. */
-void pc_touchpad_show(void);
+/** Finger down on the bare face: computer connected → mouse-mode trackpad driving
+    it (returns true: hand the press over to it); otherwise a short "not connected"
+    hint (returns false). */
+bool pc_touchpad_show(void);
 void pc_touchpad_hide(void);
 
 /** Bottom page (1,2) content. */
 lv_obj_t *pc_tasks_page_create(lv_obj_t *tile);
 void pc_tasks_page_on_enter(void);
 void pc_tasks_page_on_leave(void);
+/** Trackpad bottom bar pulled up: the same list slides up over the trackpad,
+    following the finger. released=1 decides open vs snap back. */
+void pc_tasks_overlay_pull(int up_px, int released);
+/** Close the over-the-trackpad list (anim=false: at once). */
+void pc_tasks_overlay_close(bool anim);
+bool pc_tasks_overlay_open(void);
 
 #ifdef __cplusplus
 }

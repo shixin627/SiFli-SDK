@@ -2,13 +2,13 @@
  * @file pc_touchpad.c
  * @brief Lite watch OS: tap the watch face → the computer touchpad.
  *
- * With a computer connected, a tap on the bare face enters the regular mouse
+ * With a computer connected, a finger down on the bare face enters the regular mouse
  * mode (hid_mouse: trackpad + scroll-wheel ring + bottom-bar multitask), the same
  * layer the full OS opens from its bottom park tile, with BLE HID pointed straight
  * at the computer. It drops back to the face after PC_TOUCHPAD_IDLE_MS without a
  * touch, on a pull-down from the top edge, or when the computer goes away.
  *
- * Without a computer the tap shows a short "not connected" hint over the frosted
+ * Without a computer the touch shows a short "not connected" hint over the frosted
  * dial instead (the trackpad would otherwise drive the phone).
  */
 #include <rtthread.h>
@@ -152,6 +152,8 @@ static void mouse_exit(void)
     if (!s_mouse_on)
         return;
     s_mouse_on = false;
+    pc_tasks_overlay_close(false);
+    hid_mouse_lite_appsw_cancel(); /* never leave Alt/Cmd held on the computer */
     if (lv_top_panel_mouse_mode())
         lv_top_panel_mouse_exit();
     clock_main_face_swipe_catcher_foreground();
@@ -169,6 +171,8 @@ static void timer_cb(lv_timer_t *t)
         if (!lv_top_panel_mouse_mode())
         {
             s_mouse_on = false; /* left by some other path */
+            pc_tasks_overlay_close(false);
+            hid_mouse_lite_appsw_cancel();
         }
         else if (!pc_link_connected() ||
                  lv_disp_get_inactive_time(NULL) >= PC_TOUCHPAD_IDLE_MS)
@@ -196,12 +200,14 @@ bool pc_touchpad_visible(void)
     return s_mouse_on || s_hint_on;
 }
 
-void pc_touchpad_show(void)
+bool pc_touchpad_show(void)
 {
+    bool on = false;
     if (pc_link_connected())
     {
         hint_hide();
         mouse_enter();
+        on = s_mouse_on;
     }
     else
     {
@@ -209,6 +215,7 @@ void pc_touchpad_show(void)
     }
     if (s_timer)
         lv_timer_resume(s_timer);
+    return on;
 }
 
 void pc_touchpad_hide(void)
@@ -279,6 +286,8 @@ void pc_touchpad_attach(lv_obj_t *face_container)
 void pc_touchpad_detach(void)
 {
     /* The status bar (and the mouse layer with it) is torn down alongside. */
+    pc_tasks_overlay_close(false);
+    hid_mouse_lite_appsw_cancel();
     s_mouse_on = false;
     s_hint_on = false;
     if (s_timer)

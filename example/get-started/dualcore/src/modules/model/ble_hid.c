@@ -1625,6 +1625,17 @@ void BLE_HID_Keyboard_Multitask(bool state)
     }
 }
 
+/* 單鍵按下 / 放開(modifier 0xE0..0xE7 也可),立刻送出。給要「按住」的手勢用
+   (lite OS 拉條切 app = 按住 Alt/Cmd 連點 Tab)。 */
+void BLE_HID_Keyboard_Key(uint8_t usage, bool down)
+{
+    if (down)
+        HID_KEY_SET(usage);
+    else
+        HID_KEY_CLEAR(usage);
+    HID_KEY_SEND();
+}
+
 /* 按住 modifier(0 = 無)+ 點一下 key,再放開 modifier。usage 是 HID Keyboard
    page 的值(modifier 用 0xE0..0xE7)。會 block ~150 ms,別在 GUI thread 連發。 */
 void BLE_HID_Keyboard_Combo(uint8_t modifier, uint8_t key)

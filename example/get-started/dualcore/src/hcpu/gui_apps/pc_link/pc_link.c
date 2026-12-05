@@ -21,6 +21,9 @@
 #define HID_USAGE_TAB 0x2B
 #define HID_USAGE_ESC 0x29
 #define HID_USAGE_UP 0x52
+#define HID_USAGE_LSHIFT 0xE1
+#define HID_USAGE_LALT 0xE2
+#define HID_KEY_GAP_MS 30
 
 #ifndef BSP_USING_PC_SIMULATOR
 extern uint8_t get_main_phonepeer_conn_idx(void);
@@ -42,6 +45,12 @@ static void pc_fake(int argc, char **argv)
 {
     s_sim_pc = argc > 1 && argv[1][0] == '1';
     rt_kprintf("pc_fake %d\n", s_sim_pc);
+    extern void pc_tasks_sim_inject(const char *json);
+    if (s_sim_pc)
+        pc_tasks_sim_inject("{\"name\":\"Sim PC\",\"os\":\"win\",\"t\":["
+                               "[\"README.md - VS Code\",\"Code\"],"
+                               "[\"Inbox - Outlook\",\"Outlook\"],"
+                               "[\"Skaiwalk\",\"Chrome\"]]}");
 }
 MSH_CMD_EXPORT(pc_fake, sim: fake a connected computer);
 #endif
@@ -122,12 +131,26 @@ enum
 {
     PC_CMD_MT_ENTER = 1,
     PC_CMD_MT_EXIT,
+    PC_CMD_SW_BEGIN, /* hold Alt (Cmd on Mac) + Tab = app switcher, 2nd app selected */
+    PC_CMD_SW_NEXT,  /* Tab */
+    PC_CMD_SW_PREV,  /* Shift+Tab */
+    PC_CMD_SW_END,   /* release Alt/Cmd = switch to the selected app */
 };
+
+static void key_tap(uint8_t usage)
+{
+    BLE_HID_Keyboard_Key(usage, true);
+    rt_thread_mdelay(HID_KEY_GAP_MS);
+    BLE_HID_Keyboard_Key(usage, false);
+    rt_thread_mdelay(HID_KEY_GAP_MS);
+}
 
 static rt_mq_t s_mq = RT_NULL;
 static volatile bool s_mt_open;   /* we opened the multitask view */
 static volatile bool s_mt_picked; /* a window was picked while it was open */
 static pc_os_t s_os = PC_OS_WINDOWS;
+static uint8_t s_sw_mod;          /* worker: modifier held by the app switcher */
+static bool s_sw_active;          /* GUI: an app-switch drag is in progress */
 
 static void pc_link_worker(void *param)
 {
@@ -156,6 +179,29 @@ static void pc_link_worker(void *param)
         {
             BLE_HID_Keyboard_Combo(0, HID_USAGE_ESC);
         }
+        else if (cmd == PC_CMD_SW_BEGIN)
+        {
+            s_sw_mod = (s_os == PC_OS_MAC) ? HID_USAGE_LGUI : HID_USAGE_LALT;
+            BLE_HID_Keyboard_Key(s_sw_mod, true);
+            rt_thread_mdelay(HID_KEY_GAP_MS);
+            key_tap(HID_USAGE_TAB);
+        }
+        else if (cmd == PC_CMD_SW_NEXT && s_sw_mod)
+        {
+            key_tap(HID_USAGE_TAB);
+        }
+        else if (cmd == PC_CMD_SW_PREV && s_sw_mod)
+        {
+            BLE_HID_Keyboard_Key(HID_USAGE_LSHIFT, true);
+            rt_thread_mdelay(HID_KEY_GAP_MS);
+            key_tap(HID_USAGE_TAB);
+            BLE_HID_Keyboard_Key(HID_USAGE_LSHIFT, false);
+        }
+        else if (cmd == PC_CMD_SW_END && s_sw_mod)
+        {
+            BLE_HID_Keyboard_Key(s_sw_mod, false);
+            s_sw_mod = 0;
+        }
     }
 }
 
@@ -174,6 +220,31 @@ void pc_link_multitask_enter(void)
     s_mt_open = true;
     s_mt_picked = false;
     pc_link_post(PC_CMD_MT_ENTER);
+}
+
+/* ---- app switcher (bottom bar drag in the trackpad) ---------------------- */
+
+bool pc_link_app_switch_begin(void)
+{
+    if (s_sw_active || !pc_link_connected())
+        return false;
+    s_sw_active = true;
+    pc_link_post(PC_CMD_SW_BEGIN);
+    return true;
+}
+
+void pc_link_app_switch_step(int dir)
+{
+    if (s_sw_active && dir != 0)
+        pc_link_post(dir > 0 ? PC_CMD_SW_NEXT : PC_CMD_SW_PREV);
+}
+
+void pc_link_app_switch_end(void)
+{
+    if (!s_sw_active)
+        return;
+    s_sw_active = false;
+    pc_link_post(PC_CMD_SW_END);
 }
 
 void pc_link_multitask_exit(void)
@@ -269,7 +340,7 @@ void pc_link_pick_task(int index)
 
 static int pc_link_init(void)
 {
-    s_mq = rt_mq_create("pc_link", sizeof(uint8_t), 4, RT_IPC_FLAG_FIFO);
+    s_mq = rt_mq_create("pc_link", sizeof(uint8_t), 16, RT_IPC_FLAG_FIFO);
     rt_thread_t tid = rt_thread_create("pc_link", pc_link_worker, RT_NULL, 1024,
                                        20, RT_THREAD_TICK_DEFAULT);
     if (s_mq == RT_NULL || tid == RT_NULL)

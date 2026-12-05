@@ -95,6 +95,9 @@
 #include "bf0_hal.h"
 #include "bf0_sys_cfg.h"
 #endif
+#ifdef APP_WATCH_LITE_OS
+#include "pc_link.h"
+#endif
 #include "hid_mouse.h" /* component API: hid_mouse_create / hid_mouse_destroy */
 
 #ifdef APP_ID_MOUSE
@@ -4209,6 +4212,20 @@ static void dial_drag_state_reset(void)
  * @brief Main event callback for touch events
  * @param e Pointer to the event
  */
+#ifdef APP_WATCH_LITE_OS
+/* lite OS:手指一碰錶盤就叫出觸控板,同一根手指直接接手(founder 2026-12-05)。這顆
+   「召喚」按壓只移游標 —— 不點、不長按拖、不進滾輪,免得叫觸控板順手點到電腦。 */
+#define SUMMON_PRESS_WINDOW_MS 300
+static uint32_t s_summon_tick;
+static bool s_summon_armed;
+static bool s_summon_touch;
+void hid_mouse_lite_summon_press(void)
+{
+    s_summon_armed = true;
+    s_summon_tick = lv_tick_get();
+}
+#endif
+
 static void plain_event_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
@@ -4224,6 +4241,19 @@ static void plain_event_cb(lv_event_t *e)
         /* 側立中按下畫面=開側立圓盤(founder 2026-07-20 二改:按住=桌面圓盤現形、
            手腕比方向、放開=執行)。跳過一般 press 機制——不送 BLE HID touch、
            不 arm 手寫、不進 click 判定,這個 press 從頭到尾屬於圓盤。 */
+#ifdef APP_WATCH_LITE_OS
+        if (s_summon_armed)
+        {
+            s_summon_armed = false;
+            if (indev && lv_tick_elaps(s_summon_tick) <= SUMMON_PRESS_WINDOW_MS)
+            {
+                s_summon_touch = true;
+                lv_indev_get_point(indev, &s_pose_last);
+                LOG_I("summon press handed to trackpad");
+                break;
+            }
+        }
+#endif
         commu_web_control_touch(true); /* Actual control-area contact, not a mouse button. */
         if (bloc_dial_pose_touch_ready())
         {
@@ -4246,6 +4276,20 @@ static void plain_event_cb(lv_event_t *e)
     }
     case LV_EVENT_PRESSING:
     {
+#ifdef APP_WATCH_LITE_OS
+        if (s_summon_touch)
+        {
+            lv_point_t pp;
+            lv_indev_get_point(indev, &pp);
+            int dx = pp.x - s_pose_last.x;
+            int dy = pp.y - s_pose_last.y;
+            if (LV_MAX(LV_ABS(dx), LV_ABS(dy)) <= TOUCH_JUMP_REJECT_PX && (dx || dy) &&
+                !mouse_air_cursor_owned() && control_provider.ble_hid_mouse_move)
+                control_provider.ble_hid_mouse_move((int8_t)(dx * 1.5), (int8_t)(dy * 1.5));
+            s_pose_last = pp;
+            break;
+        }
+#endif
         if (s_pose_dial_touch)
         {
             /* 側立按住不動=圓盤(手腕比方向,bloc 積分);手指滑離起點超門檻=退出圓盤、轉觸控板
@@ -4391,6 +4435,14 @@ static void plain_event_cb(lv_event_t *e)
         bloc_press_free_move_set(false); /* 放開=停按住期間的 gyro 自由移動 */
         bloc_cursor_owner_reset(); /* 放開=互鎖歸零。不清的話 s_touch_cursor_owned 殘留會把
                                       handfree 飛鼠一路鎖到下次按下 */
+#ifdef APP_WATCH_LITE_OS
+        if (s_summon_touch)
+        {
+            s_summon_touch = false; /* 召喚那一下:放開=無事(不點) */
+            user_touching = false;
+            break;
+        }
+#endif
         if (s_hw_pull_active)
         {
             /* 拉出放開:commit 判定交給 follow_end(距離/快甩),跳過 click 判定 */
@@ -4449,6 +4501,9 @@ static void plain_event_cb(lv_event_t *e)
         break;
 
     case LV_EVENT_PRESS_LOST:
+#ifdef APP_WATCH_LITE_OS
+        s_summon_touch = false;
+#endif
         commu_web_control_touch(false);
         /* press 被搶（上層 UI 亮出 / 手指滑出）→ 沒有 RELEASED，必須在這裡收尾，否則
            s_hw_hold_armed / s_dial_drag 殘留會讓下次 PRESSING 走錯分支（founder 2026-07-16
@@ -12476,10 +12531,17 @@ static void devbar_report_progress(float prog, int dir)
 
 /* 靜止時 bar 上的字:控制中那台的名字,沒有目標就講「沒有設備」。只在真的變了才寫,
    所以 40ms poll 每拍呼叫也不會讓 label 一直重排。 */
+#ifdef APP_WATCH_LITE_OS
+static int s_appsw_axis; /* bar 拖曳鎖定方向(定義於下方 lite app 切換器段) */
+#endif
 static void devbar_update_name(void)
 {
     if (!s_devbar_label || !lv_obj_is_valid(s_devbar_label))
         return;
+#ifdef APP_WATCH_LITE_OS
+    if (s_appsw_axis == 1)
+        return; /* app 切換器開著:bar 顯示選中的 app,40ms poll 別蓋掉 */
+#endif
     const char *name = active_device_name();
     if (s_ptab_n > 0 && s_ptabs[s_ptab_cur].name[0])
         name = s_ptabs[s_ptab_cur].name; /* 手機分頁模式:講手機那一頁的名字 */
@@ -12724,11 +12786,148 @@ static void devbar_animate_to(int32_t to)
     lv_anim_start(&a);
 }
 
+#ifdef APP_WATCH_LITE_OS
+/* lite OS:只控一台電腦,沒有設備可換 —— bar 左右拖 = 電腦的 app 切換器
+   (founder 2026-12-05)。過 slop 就按住 Alt(Mac: Cmd)+ Tab 打開切換器、選中第 2 個
+   app;之後每拖 APPSW_STEP_PX 往右 Tab / 往左 Shift+Tab;放開 = 放掉 Alt/Cmd,
+   切到選中的 app。bar 上即時顯示選中的 app(有電腦視窗清單就用名稱)。 */
+#define APPSW_STEP_PX 50
+static int s_appsw_sel;   /* 切換器裡選中第幾個(0 = 目前的 app) */
+
+static void appsw_show_sel(void)
+{
+    if (!s_devbar_label || !lv_obj_is_valid(s_devbar_label))
+        return;
+    const pc_task_t *t = (s_appsw_sel < pc_link_task_count()) ? pc_link_task(s_appsw_sel) : NULL;
+    if (t && (t->app[0] || t->title[0]))
+    {
+        lv_label_set_text(s_devbar_label, t->app[0] ? t->app : t->title);
+        return;
+    }
+    lv_label_set_text_fmt(s_devbar_label, "%s %d", LV_EXT_STR_GET_BY_KEY(pc_app, "App"),
+                          s_appsw_sel + 1);
+}
+
+/* 鎖定方向:0 = 還沒過 slop、1 = 左右(app 切換器)、2 = 往上(拉出電腦視窗清單)。 */
+static lv_point_t s_appsw_start;
+#define APPSW_PULL_SLOP_PX 12
+
+static bool lite_appsw_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *indev = lv_indev_get_act();
+    if (code == LV_EVENT_PRESSED)
+    {
+        s_devbar_travel = 0;
+        s_devbar_dragging = false;
+        s_appsw_axis = 0;
+        if (indev)
+            lv_indev_get_point(indev, &s_appsw_start);
+        return true;
+    }
+    if (code == LV_EVENT_PRESSING)
+    {
+        if (!indev)
+            return true;
+        lv_point_t p, v;
+        lv_indev_get_point(indev, &p);
+        lv_indev_get_vect(indev, &v);
+        int dx = p.x - s_appsw_start.x;
+        int dy = p.y - s_appsw_start.y;
+        if (s_appsw_axis == 0)
+        {
+            if (-dy > APPSW_PULL_SLOP_PX && -dy > LV_ABS(dx))
+            {
+                /* 往上拉 = 拉出跟錶盤下方同款的電腦視窗清單(founder 2026-12-05),
+                   跟著手指;放開時 pc_tasks_overlay_pull 決定開或縮回。 */
+                s_appsw_axis = 2;
+                s_devbar_dragging = true; /* 吃掉 CLICKED */
+            }
+            else if (LV_ABS(dx) > DEVBAR_SLOP_PX && LV_ABS(dx) >= LV_ABS(dy))
+            {
+                if (!pc_link_app_switch_begin())
+                    return true;
+                s_appsw_axis = 1;
+                s_devbar_dragging = true; /* 吃掉放開後那顆 CLICKED */
+                s_devbar_travel = 0;      /* 之後的格數從這裡起算 */
+                s_appsw_sel = 1;
+                appsw_show_sel();
+                return true;
+            }
+            else
+            {
+                return true;
+            }
+        }
+        if (s_appsw_axis == 2)
+        {
+            pc_tasks_overlay_pull(dy < 0 ? -dy : 0, 0);
+            return true;
+        }
+        s_devbar_travel += v.x;
+        /* 右拖 = 下一個。格數跟著手指:來回拖也對得上。 */
+        int want = 1 + (int)(s_devbar_travel / APPSW_STEP_PX);
+        if (want < 0)
+            want = 0;
+        while (s_appsw_sel < want)
+        {
+            pc_link_app_switch_step(+1);
+            s_appsw_sel++;
+        }
+        while (s_appsw_sel > want)
+        {
+            pc_link_app_switch_step(-1);
+            s_appsw_sel--;
+        }
+        appsw_show_sel();
+        return true;
+    }
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST)
+    {
+        if (s_appsw_axis == 1)
+        {
+            s_appsw_axis = 0;
+            pc_link_app_switch_end();
+            devbar_update_name();
+        }
+        else if (s_appsw_axis == 2)
+        {
+            int up = 0;
+            if (indev && code == LV_EVENT_RELEASED)
+            {
+                lv_point_t p;
+                lv_indev_get_point(indev, &p);
+                up = s_appsw_start.y - p.y;
+                if (up < 0)
+                    up = 0;
+            }
+            pc_tasks_overlay_pull(up, 1); /* PRESS_LOST → 0 = 縮回 */
+        }
+        s_appsw_axis = 0;
+        return true;
+    }
+    return true;
+}
+
+/* 觸控板收起時(閒置 / 下拉 / 開 app)如果還按著 Alt,放掉。 */
+void hid_mouse_lite_appsw_cancel(void)
+{
+    if (s_appsw_axis == 1)
+        pc_link_app_switch_end();
+    s_appsw_axis = 0;
+    s_devbar_dragging = false;
+}
+#endif
+
 /* 手指在 bar 上的左右拖曳 = 換設備。tap 完全不受影響:沒過 slop 就沒有任何事發生,
    而過了 slop 的那一次按壓會把隨後那顆 CLICKED 吃掉(s_devbar_dragging)。 */
 static void devbar_press_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
+#ifdef APP_WATCH_LITE_OS
+    if (lite_appsw_cb(e))
+        return;
+#endif
 
     if (code == LV_EVENT_PRESSED)
     {

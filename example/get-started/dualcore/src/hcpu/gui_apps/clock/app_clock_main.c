@@ -72,6 +72,9 @@
 #include "bloc_weather.h"
 #include "lv_ext_resource_manager.h"
 #include "pc_link.h"
+#ifdef APP_WATCH_LITE_OS
+#include "hid_mouse.h"
+#endif
 
 #define DBG_TAG "app.clock"
 #define DBG_LVL DBG_LOG
@@ -1392,6 +1395,18 @@ static void face_swipe_catcher_cb(lv_event_t *e)
         s_face_swipe_locked = false;
         s_face_swipe_route = 0;
         face_shake_disarm(); /* 上一次按壓的殘留(RELEASED 沒送到等)先清乾淨 */
+#ifdef APP_WATCH_LITE_OS
+        /* 手指一碰錶盤就是電腦觸控板(founder 2026-12-05:不是點一下才出來)。
+           連著電腦時把這次按壓整個交給觸控板:indev reset → 下一輪 LVGL 以同一根
+           手指重新 hit-test,落在剛蓋上來的觸控板 → 手指不放就能直接移游標。
+           這一按在觸控板那邊只移游標、不點(hid_mouse_lite_summon_press)。
+           沒連電腦:浮「未連線」提示,按壓留在這裡(上下滑照樣拉頁)。 */
+        if (pc_touchpad_show())
+        {
+            hid_mouse_lite_summon_press();
+            lv_indev_reset(indev, NULL);
+        }
+#endif
     }
     else if (code == LV_EVENT_LONG_PRESSED)
     {
@@ -1416,7 +1431,7 @@ static void face_swipe_catcher_cb(lv_event_t *e)
            同時停止聽搖晃(founder:有滑動就不要觸發)。 */
         lv_coord_t slop = s_face_shake_armed ? FACE_SHAKE_SLOP : FACE_SWIPE_SLOP;
 #ifdef APP_WATCH_LITE_OS
-        /* lite OS:沒有左右頁 —— 水平拖不鎖 route,放開時跟點一下一樣叫觸控板。 */
+        /* lite OS:沒有左右頁 —— 水平拖不鎖 route。 */
         if (0)
 #else
         if (!s_face_swipe_locked && LV_ABS(dx) > slop && LV_ABS(dx) > LV_ABS(dy))
@@ -1495,14 +1510,6 @@ static void face_swipe_catcher_cb(lv_event_t *e)
             extern void clock_main_notify_follow_end(lv_coord_t, lv_coord_t);
             clock_main_notify_follow_end(dy, v.y);
         }
-#ifdef APP_WATCH_LITE_OS
-        else if (!s_face_swipe_locked && code == LV_EVENT_RELEASED)
-        {
-            /* 點一下錶盤(含長按、水平拖)= 電腦觸控板。lite 不 arm 長按搖晃,
-               所以放開一定走得到這裡(舊版曾被長按路徑擋掉)。 */
-            pc_touchpad_show();
-        }
-#endif
         s_face_swipe_locked = false;
         s_face_swipe_route = 0;
         face_shake_disarm(); /* 放開手指=這次搖晃視窗結束(沒湊滿兩下就作廢) */

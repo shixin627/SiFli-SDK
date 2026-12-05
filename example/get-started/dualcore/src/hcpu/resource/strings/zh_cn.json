@@ -227,5 +227,6 @@
   "pc_tasks_empty": "尚未同步視窗",
   "pc_tasks_hint": "請在電腦開啟 Skaiwalk 桌面 app",
   "pc_computer": "電腦",
+  "pc_app": "App",
   "settings_short": "設定"
 }

@@ -32,10 +32,26 @@ HOME tile 的 dir 收成 TOP|BOTTOM。進入下方頁時,電腦打開 multitask 
 
 ### 3. 碰錶盤 = 原版滑鼠模式觸控板 (`pc_touchpad.c`)
 
-- 有連電腦:點一下錶盤(含長按 / 水平拖,放開時觸發)就進**原版滑鼠模式**
+- 有連電腦:手指**一碰**錶盤(PRESSED,不等放開;founder 2026-12-05)就進**原版滑鼠模式**
   (`clock_main_mouse_mode_enter()` → `lv_top_panel_mouse_enter()` → hid_mouse:觸控板 +
-  滾輪環 + 底部 bar 上滑多工),跟完整版從下方停車格進去的是同一層,進場的 heap 釋放
-  (R32/R38)也共用。founder 2026-12-05:要的是「周圍是滾輪的那個板」,不是另做一張浮層。
+  滾輪環),跟完整版從下方停車格進去的是同一層,進場的 heap 釋放(R32/R38)也共用。
+  founder 2026-12-05:要的是「周圍是滾輪的那個板」,不是另做一張浮層。
+- 同一根手指直接接手:錶盤 catcher 在 PRESSED 裡 `lv_indev_reset(indev, NULL)`,下一輪
+  LVGL 以同一個觸點重新 hit-test,落在剛蓋上來的觸控板。這顆「召喚」按壓
+  (`hid_mouse_lite_summon_press()`,300 ms 內有效)在觸控板只移游標 —— 不點、不 arm 長按
+  拖曳、不進滾輪環,免得叫觸控板順手點到電腦。代價:連著電腦時錶盤中央的上下滑不再拉頁
+  (通知 / 視窗列表走邊緣熱區、觸控板底部 bar)。
+- 底部 bar(lite,`lite_appsw_cb`,先過 slop 的方向贏):
+  - **左右拖 = 電腦 app 切換器**:按住 Alt(Mac: Cmd)+ Tab,每 50 px 一格(往左 Shift+Tab),
+    放開 = 放掉修飾鍵切過去。bar 即時顯示選中的 app(電腦視窗清單有就用名稱,否則「App n」);
+    hid_mouse 40 ms poll 的 `devbar_update_name()` 在切換中讓開。鍵盤 report 走
+    `BLE_HID_Keyboard_Key()`,序列在 pc_link worker thread(每鍵間隔 30 ms)。觸控板收起時
+    `hid_mouse_lite_appsw_cancel()` 一定放掉修飾鍵。
+  - **往上拉 = 拉出跟錶盤下方 (1,2) 同一張電腦視窗列表**(`pc_tasks_overlay_pull`),跟手;
+    放開過 90 px 打開(同樣送 multitask_enter),否則縮回。實作是把 `pc_tasks_page` 本體暫時
+    reparent 到 `lv_layer_top()`(黑底),不另建一份。收回 = 列表頂端往下拉過 110 px,或選一個
+    視窗(`pc_link_pick_task`),**都回觸控板,不回錶盤**;觸控板退出 / 錶盤 app stop 時
+    立刻收回原 tile(tile 已不在就刪掉,不留在 top layer)。
 - 控制目標:`hid_mouse_clear_active_device()` + `pc_link_select_hid_target()`,BLE HID 直連
   電腦,不走手機中繼。hid_mouse 的設備列刷新會把 HID 指回 bonded active device(手機),
   所以每 500 ms 重新指回電腦。底部 bar 顯示電腦名(沒有就「電腦」)。
