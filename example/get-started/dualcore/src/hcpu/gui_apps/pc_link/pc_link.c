@@ -79,6 +79,18 @@ bool pc_link_connected(void)
     return pc_link_conn_idx() != 0xFF;
 }
 
+#if !defined(BSP_USING_PC_SIMULATOR) && defined(RT_USING_FINSH)
+/* Real hw (console builds): why is / isn't a computer recognised? */
+static void pc_diag(void)
+{
+    extern void ble_app_link_dump(void);
+    ble_app_link_dump();
+    rt_kprintf("hid sub_mask=0x%02x hid_conn=%d -> pc conn=%d\n", ble_hid_subscriber_mask(),
+               ble_hid_get_conn_idx(), pc_link_conn_idx());
+}
+MSH_CMD_EXPORT(pc_diag, dump phone / computer link detection);
+#endif
+
 bool pc_link_select_hid_target(void)
 {
     uint8_t idx = pc_link_conn_idx();

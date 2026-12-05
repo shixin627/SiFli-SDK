@@ -61,6 +61,12 @@ HOME tile 的 dir 收成 TOP|BOTTOM。進入下方頁時,電腦打開 multitask 
 - **手機那條** = 送 login/bond 進來的連線(`ble_app_set_cbk` 記下的 `s_custom_rx_conn`),
   不再取 `env->conn_idx`(最後連上的那條):刷機重開後手機與電腦同時重連,電腦晚一步連上
   時舊寫法會把電腦當手機。
+- 真機驗證(2026-12-05,除錯版 `pc_diag`):手錶重開 → 電腦 14 s 內以 LE 自動重連、沿用綁定加密、
+  **未**重寫 CCCD;手機約 20 s 後連上、login 後被正確認成手機,判定出電腦 conn 0。
+  **已知缺口**:本次開機手機還沒 login 前,不寫 CCCD 的電腦不被認(避免把手機當電腦),
+  手機沒連上就叫不出觸控板。若 Windows 的綁定與手錶對不上(早期多次配對留下的),
+  電腦永遠不會用 LE 重連 —— Windows 藍牙設定移除後「控制中心 > 配對電腦」重配即可。
+  除錯:console 版(proj.conf 開 FINSH)下 `pc_diag` 印出各連線位址 / 手機 idx / HID 訂閱。
 - `ble_hid` 的 CCCD 旗標原本是全域的。改成 per-connection 訂閱 mask,只有最後一條訂閱連線
   斷掉時才清旗標。手機斷線不會再把電腦的 HID 一起清掉。
 

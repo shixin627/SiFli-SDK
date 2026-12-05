@@ -611,6 +611,25 @@ bool ble_app_phone_addr_known(void)
     return s_phone_addr_known;
 }
 
+#ifdef RT_USING_FINSH
+/* pc_diag(pc_link.c)用:dump 雙連線的辨識狀態。 */
+void ble_app_link_dump(void)
+{
+    rt_kprintf("links mask=0x%02x phone_idx=%d custom_rx=%d phone_addr_known=%d\n",
+               s_link_mask, phone_device_idx, s_custom_rx_conn, s_phone_addr_known);
+    rt_kprintf("phone addr %02x:%02x:%02x:%02x:%02x:%02x\n", peer_addr[5], peer_addr[4],
+               peer_addr[3], peer_addr[2], peer_addr[1], peer_addr[0]);
+    for (uint8_t i = 0; i < 8; i++)
+    {
+        if (!ble_app_link_is_up(i))
+            continue;
+        const uint8_t *a = s_link_addr[i];
+        rt_kprintf("  conn %d addr %02x:%02x:%02x:%02x:%02x:%02x is_phone=%d\n", i, a[5],
+                   a[4], a[3], a[2], a[1], a[0], ble_app_link_is_phone(i));
+    }
+}
+#endif
+
 /* 廣播是否還有空位(呼叫端持有 critical section 或接受 race 的讀取)。 */
 static bool adv_link_slot_free(void)
 {
