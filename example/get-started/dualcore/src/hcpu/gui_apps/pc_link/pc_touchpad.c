@@ -111,9 +111,28 @@ static void refresh_labels(void)
     }
 }
 
+/* Fade item by item. Object-level lv_obj_set_style_opa() on this full-screen
+   container forces LVGL 8.3 into an intermediate "simple layer" render of a 2x
+   zoomed image + FreeType labels — a path this hardware's draw pipeline does not
+   support (see hid_mouse.c kbd_exit_fade_apply): the first real show crashed the
+   watch (2026-12-05). Each child keeps its own base opacity, scaled by v. */
+static lv_opa_t s_fade_v; /* current fade level 0..255 */
+
+static void fade_apply(int32_t v)
+{
+    if (v < 0) v = 0;
+    if (v > LV_OPA_COVER) v = LV_OPA_COVER;
+    s_fade_v = (lv_opa_t)v;
+    lv_obj_set_style_bg_opa(s_layer, (lv_opa_t)v, 0);
+    lv_obj_set_style_img_opa(s_bg, (lv_opa_t)v, 0);
+    lv_obj_set_style_text_opa(s_title, (lv_opa_t)(v * LV_OPA_70 / 255), 0);
+    lv_obj_set_style_text_opa(s_hint, (lv_opa_t)(v * LV_OPA_50 / 255), 0);
+}
+
 static void fade_exec_cb(void *obj, int32_t v)
 {
-    lv_obj_set_style_opa((lv_obj_t *)obj, (lv_opa_t)v, 0);
+    (void)obj;
+    fade_apply(v);
 }
 
 static void fade_out_ready_cb(lv_anim_t *a)
@@ -136,7 +155,7 @@ static void fade(bool in)
     lv_anim_set_var(&a, s_layer);
     lv_anim_set_exec_cb(&a, fade_exec_cb);
     lv_anim_set_time(&a, PC_TOUCHPAD_FADE_MS);
-    lv_anim_set_values(&a, lv_obj_get_style_opa(s_layer, 0), in ? LV_OPA_COVER : LV_OPA_TRANSP);
+    lv_anim_set_values(&a, s_fade_v, in ? LV_OPA_COVER : LV_OPA_TRANSP);
     if (!in)
         lv_anim_set_ready_cb(&a, fade_out_ready_cb);
     lv_anim_start(&a);
@@ -266,8 +285,7 @@ void pc_touchpad_attach(lv_obj_t *face_container)
     lv_obj_set_size(s_layer, LV_HOR_RES_MAX, LV_VER_RES_MAX);
     lv_obj_set_pos(s_layer, 0, 0);
     lv_obj_set_style_bg_color(s_layer, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(s_layer, LV_OPA_COVER, 0);
-    lv_obj_set_style_opa(s_layer, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(s_layer, LV_OPA_TRANSP, 0);
     lv_obj_clear_flag(s_layer, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_layer, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(s_layer, LV_OBJ_FLAG_HIDDEN);
@@ -302,6 +320,7 @@ void pc_touchpad_attach(lv_obj_t *face_container)
     lv_label_set_long_mode(s_hint, LV_LABEL_LONG_WRAP);
     lv_obj_align(s_hint, LV_ALIGN_CENTER, 0, 30);
     lv_obj_add_flag(s_hint, LV_OBJ_FLAG_HIDDEN);
+    fade_apply(LV_OPA_TRANSP);
 
     if (s_idle_timer == NULL)
     {

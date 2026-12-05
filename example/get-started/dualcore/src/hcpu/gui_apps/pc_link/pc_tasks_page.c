@@ -53,7 +53,10 @@ static void list_curve(lv_obj_t *list)
         int32_t opa = 255 - (int32_t)d * 150 / 233;
         if (opa < 70)
             opa = 70;
-        lv_obj_set_style_opa(row, (lv_opa_t)opa, 0);
+        /* Per-item opa: object-level style_opa needs an LVGL layer render that
+           this hardware's draw pipeline does not support (pc_touchpad.c). */
+        lv_obj_set_style_bg_opa(row, (lv_opa_t)(opa * LV_OPA_80 / 255), 0);
+        lv_obj_set_style_text_opa(row, (lv_opa_t)opa, 0);
     }
 }
 
