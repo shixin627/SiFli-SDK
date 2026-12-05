@@ -703,7 +703,10 @@ static int gesture_recognition_thread_init(void)
         return -RT_ERROR;
     }
 }
-#ifndef BSP_USING_PC_SIMULATOR
+/* Lite OS keeps only the LCPU motion gestures (wrist pronation = pull the
+   notification panel, wrist flick = back): no TFLite tap/release model, no
+   thread, no model RAM. gesture_sem stays NULL and every producer checks it. */
+#if !defined(BSP_USING_PC_SIMULATOR) && !defined(APP_WATCH_LITE_OS)
 INIT_APP_EXPORT(gesture_recognition_thread_init);
 #endif
 

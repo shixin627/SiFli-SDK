@@ -29,6 +29,7 @@
 #include "ble_hid.h"
 #include "lv_ext_resource_manager.h"
 #include "lv_top_panel.h"
+#include "pc_link.h"
 
 extern void refresh_connected_device_label(void);
 #ifndef _MSC_VER
@@ -95,6 +96,9 @@ static lv_obj_t *app_clock_main_status_bar_down;
    頂部的 header(hid_mouse 自建),點它開那台的媒體控制頁,不能左右翻台。 */
 static lv_obj_t *s_mouse_park_tile = NULL; /* (1,2) 滑鼠入口 */
 static lv_obj_t *s_park_icon = NULL;       /* 停車位預覽圖示 */
+#ifdef APP_WATCH_LITE_OS
+static lv_obj_t *s_top_pager = NULL;       /* 上 tile 內的水平 tileview:通知 | 控制中心 */
+#endif
 void control_center_applist_ensure(void);
 void control_center_applist_release(void);
 static lv_obj_t *app_clock_ai_status_bar;
@@ -636,6 +640,21 @@ static void app_clock_main_status_bar_event_cb(lv_event_t *event)
         int row_now = media_scroll_row(obj);
         bool on_home_tile = (row_now == 1 && col_now == 1);
         bool on_mouse_park = (row_now == 2 && col_now == 1);
+#ifdef APP_WATCH_LITE_OS
+        /* lite OS:下方 (1,2) 是電腦多工清單,不是滑鼠停車位。進場 = 電腦開多工
+           畫面,離場 = 收掉;兩者都冪等,每次 settle 都可以呼叫。 */
+        if (on_mouse_park)
+            pc_tasks_page_on_enter();
+        else
+            pc_tasks_page_on_leave();
+        on_mouse_park = false;
+        /* 離開頂部面板就把它翻回通知那一頁。 */
+        if (row_now != 0 && s_top_pager && lv_obj_is_valid(s_top_pager))
+            lv_obj_set_tile_id(s_top_pager, 0, 0, LV_ANIM_OFF);
+        /* 頁面亮起來時觸控板讓位。 */
+        if (!on_home_tile)
+            pc_touchpad_hide();
+#endif
 
         /* 護欄:右頁那一欄只有 row 1 有格子。stale scroll_dir 之類的殘餘拖曳若把
            捲動帶到別列,settle 會吸去奇怪的地方 —— 直接彈回該欄的那一格。 */
@@ -1542,6 +1561,41 @@ static void bar_event_cb(lv_event_t *e)
     }
 }
 
+#ifdef APP_WATCH_LITE_OS
+static void settings_btn_event_cb(lv_event_t *e)
+{
+    (void)e;
+    gui_app_run(APP_ID_SETTING);
+    animate_to_home_from_notification_center();
+}
+
+/* 「配對電腦」:快速廣播讓電腦藍牙設定看得到「Skaiwalk Air」;提示 60 秒後收掉
+   (廣播本身照 backoff 慢下來,電腦連上後兩條連線並存)。 */
+static lv_obj_t *s_pair_hint = NULL;
+static lv_timer_t *s_pair_hint_timer = NULL;
+static void pair_hint_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (s_pair_hint && lv_obj_is_valid(s_pair_hint))
+        lv_obj_add_flag(s_pair_hint, LV_OBJ_FLAG_HIDDEN);
+    lv_timer_del(s_pair_hint_timer);
+    s_pair_hint_timer = NULL;
+}
+static void pair_pc_btn_event_cb(lv_event_t *e)
+{
+    (void)e;
+    pc_link_pair_start();
+    if (s_pair_hint && lv_obj_is_valid(s_pair_hint))
+    {
+        lv_obj_clear_flag(s_pair_hint, LV_OBJ_FLAG_HIDDEN);
+        if (s_pair_hint_timer)
+            lv_timer_reset(s_pair_hint_timer);
+        else
+            s_pair_hint_timer = lv_timer_create(pair_hint_timer_cb, 60000, NULL);
+    }
+}
+#endif
+
 static lv_obj_t *control_center_window;
 static lv_obj_t *control_center_app_list = NULL;
 static lv_coord_t s_applist_y_top; /* App List 網格懶建的落點(create 時算好) */
@@ -1655,6 +1709,37 @@ lv_obj_t *control_center_layout_create(lv_obj_t *parent)
     lv_obj_align(find_phone_btn, LV_ALIGN_TOP_RIGHT, -70, 0);
 #endif
 
+#ifdef APP_WATCH_LITE_OS
+    /* lite OS:第二列 = 設定 + 配對電腦(App 只剩 QR / 設定,不需要網格)。 */
+    {
+        lv_obj_t *row2 = lv_obj_create(control_center_window);
+        lv_obj_set_size(row2, LV_HOR_RES, 120);
+        lv_obj_set_style_bg_opa(row2, LV_OPA_0, 0);
+        lv_obj_set_style_border_width(row2, 0, 0);
+        lv_obj_clear_flag(row2, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_align_to(row2, cc_row, LV_ALIGN_OUT_BOTTOM_MID, 0, 4);
+        lv_obj_t *settings_btn = common_image_button(row2, IMG_SETTINGS, 100, 100,
+                                                     settings_btn_event_cb);
+        lv_obj_align(settings_btn, LV_ALIGN_TOP_MID, -56, 0);
+        lv_obj_t *pair_btn = common_image_button(row2, &mouse_mode_icon, 100, 100,
+                                                 pair_pc_btn_event_cb);
+        lv_obj_align(pair_btn, LV_ALIGN_TOP_MID, 56, 0);
+
+        s_pair_hint = lv_label_create(control_center_window);
+        lv_obj_set_width(s_pair_hint, 320);
+        lv_label_set_long_mode(s_pair_hint, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(s_pair_hint, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_font(s_pair_hint,
+                                   LV_EXT_FONT_GET(get_system_font_size(-1)), 0);
+        lv_obj_set_style_text_color(s_pair_hint, lv_color_hex(0xAAAAAA), 0);
+        lv_label_set_text(s_pair_hint,
+                          LV_EXT_STR_GET_BY_KEY(pc_pairing,
+                                                "Pairing... add Skaiwalk Air in your computer's Bluetooth settings"));
+        lv_obj_align_to(s_pair_hint, row2, LV_ALIGN_OUT_BOTTOM_MID, 0, 0);
+        lv_obj_add_flag(s_pair_hint, LV_OBJ_FLAG_HIDDEN);
+    }
+#endif
+
     /* App List 網格接在控制列下方,同一個捲動容器(視覺融為一體)。
        heap 輪(2026-08-16):網格不再開機常駐 —— 記住落點,進控制頁前
        (notify_follow_begin / 下緣 zone press / on_resume 兜底)懶建,
@@ -1668,6 +1753,7 @@ lv_obj_t *control_center_layout_create(lv_obj_t *parent)
 /** 進控制頁前呼叫:App List 網格懶建(冪等)。 */
 void control_center_applist_ensure(void)
 {
+#ifndef APP_WATCH_LITE_OS /* lite OS:沒有 App 網格(QR / 設定 都在控制列) */
     if (control_center_window == NULL || !lv_obj_is_valid(control_center_window))
         return;
     if (control_center_app_list != NULL && lv_obj_is_valid(control_center_app_list))
@@ -1676,6 +1762,7 @@ void control_center_applist_ensure(void)
                                                         lv_coord_t y_top);
     control_center_app_list =
         lv_app_list_layout_create_embedded(control_center_window, s_applist_y_top);
+#endif
 }
 
 /** 離開控制頁時呼叫:App List 網格放掉。 */
@@ -1753,6 +1840,14 @@ static void set_clock_main_status_opa(uint8_t opa, bool mask)
         lv_obj_set_style_img_opa(gaus_dial_img, opa,
                                  LV_PART_MAIN | LV_STATE_DEFAULT);
     }
+}
+
+/* lite OS 觸控板浮層用同一張毛玻璃錶盤圖(錶盤可能換過圖,每次顯示前取)。 */
+const void *clock_main_blur_img_src(void)
+{
+    return (gaus_dial_img && lv_obj_is_valid(gaus_dial_img))
+               ? lv_img_get_src(gaus_dial_img)
+               : NULL;
 }
 
 void set_clock_main_status_img(const void *img_src)
@@ -1904,9 +1999,17 @@ void app_clock_main_status_bar_init(lv_obj_t *par)
                TOP = 通知面板 (1,0)、BOTTOM = 滑鼠入口停車位 (1,2)、
                LEFT = 合併 session+actions 頁 (0,1)、
                RIGHT = 控制中心 + App List (2,1)。 */
+#ifdef APP_WATCH_LITE_OS
+            /* lite OS:只剩上下 —— 上 = 通知 | 控制中心,下 = 電腦多工清單。
+               左(actions)/右(控制中心欄)兩格照建(active_pos 是加入順序,
+               不能少格),但錶盤不再往左右捲。 */
+            pages[i] = lv_tileview_add_tile(app_clock_main_status_bar, 1, i,
+                                            LV_DIR_TOP | LV_DIR_BOTTOM);
+#else
             pages[i] = lv_tileview_add_tile(
                 app_clock_main_status_bar, 1, i,
                 LV_DIR_TOP | LV_DIR_BOTTOM | LV_DIR_LEFT | LV_DIR_RIGHT);
+#endif
             app_clock_main_status_bar_down = pages[i];
             lv_obj_set_style_bg_color(pages[i], LV_COLOR_RED,
                                       LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -1934,7 +2037,9 @@ void app_clock_main_status_bar_init(lv_obj_t *par)
                    只准往上收回錶盤 —— settle 在這裡就直接進滑鼠模式。 */
                 pages[i] = lv_tileview_add_tile(app_clock_main_status_bar, 1, 2,
                                                 LV_DIR_TOP);
+#ifndef APP_WATCH_LITE_OS
                 s_mouse_park_tile = pages[i];
+#endif
             }
             else if (i == MAIN_PAGE_TYPE_LEFT)
             {
@@ -2023,6 +2128,29 @@ void app_clock_main_status_bar_init(lv_obj_t *par)
     lv_session_pager_create(pages[MAIN_PAGE_TYPE_RIGHT]);
     clock_main_heap_log("boot:session-pager");
 
+#ifdef APP_WATCH_LITE_OS
+    /* lite OS(founder 2026-12-05):上 tile 擴充成水平 tileview ——
+       左 = 通知列表、右 = 控制中心(原本右側那一欄)。下 tile = 電腦多工清單。 */
+    {
+        s_top_pager = lv_tileview_create(pages[MESSAGE_PAGE_INDEX]);
+        lv_obj_set_size(s_top_pager, LV_HOR_RES_MAX, LV_VER_RES_MAX);
+        lv_obj_set_style_bg_opa(s_top_pager, LV_OPA_TRANSP, 0);
+        lv_obj_set_scrollbar_mode(s_top_pager, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_t *notif_tile = lv_tileview_add_tile(s_top_pager, 0, 0, LV_DIR_RIGHT);
+        lv_obj_t *cc_tile = lv_tileview_add_tile(s_top_pager, 1, 0, LV_DIR_LEFT);
+        lv_obj_set_style_bg_opa(notif_tile, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(cc_tile, LV_OPA_TRANSP, 0);
+        lv_obj_set_scrollbar_mode(notif_tile, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_scrollbar_mode(cc_tile, LV_SCROLLBAR_MODE_OFF);
+        lv_top_panel_set_hpager(s_top_pager);
+        lv_top_panel_create(notif_tile, par);
+        clock_main_heap_log("boot:top-panel");
+        control_center_layout_create(cc_tile);
+        clock_main_heap_log("boot:control-center");
+    }
+    pc_tasks_page_create(pages[MAIN_PAGE_TYPE_DOWN]);
+    clock_main_heap_log("boot:pc-tasks");
+#else
     /* 上 tile = 頂部面板(ADR-0020 之後只剩通知列表 + 滑鼠模式 Exit 鈕)。 */
     LOG_I("clock_status_bar: before top_panel_create");
     lv_top_panel_create(pages[MESSAGE_PAGE_INDEX], par);
@@ -2033,6 +2161,7 @@ void app_clock_main_status_bar_init(lv_obj_t *par)
        App List 網格(合併為一頁,R47 起從錶盤往**右**拉進入)。 */
     control_center_layout_create(pages[MAIN_PAGE_TYPE_LEFT]);
     clock_main_heap_log("boot:control+applist");
+#endif
 
     LOG_D("tileview set tile id to 1,1");
     myLancher[app_index_message].pagetileview = app_clock_main_status_bar;
@@ -2041,6 +2170,11 @@ void app_clock_main_status_bar_init(lv_obj_t *par)
                         app_clock_main_status_bar_event_cb, LV_EVENT_ALL, NULL);
 
     middle_layer_tileview_index = 1;
+#ifdef APP_WATCH_LITE_OS
+    /* 沒有左右頁:左右緣把手收掉(上下緣照舊)。 */
+    display_status_bar_area(2, false);
+    display_status_bar_area(3, false);
+#endif
     check_main_page();
     LOG_D("app_clock_main_status_bar_init");
 }

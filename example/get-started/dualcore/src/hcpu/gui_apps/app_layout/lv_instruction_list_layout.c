@@ -1792,6 +1792,11 @@ bool get_is_open_instruction_list_ai(void)
 void instruction_list_bar_set_visible(bool visible)
 {
     if (!s_global_bar_layer || !lv_obj_is_valid(s_global_bar_layer)) return;
+#ifdef APP_WATCH_LITE_OS
+    /* Lite OS has no action list: the bar layer (and the left/right reveal edge
+       overlays it hosts) never comes up. */
+    visible = false;
+#endif
     if (visible)
     {
         lv_obj_clear_flag(s_global_bar_layer, LV_OBJ_FLAG_HIDDEN);

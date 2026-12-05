@@ -230,11 +230,22 @@ void lv_top_panel_set_backdrop_opa(uint8_t opa)
     lv_obj_set_style_bg_opa(s_backdrop, (lv_opa_t)opa, 0);
 }
 
-/* ADR-0020 之後面板內沒有水平 pager 了。通知列表的中央卡拖曳仍會呼叫這裡
-   （它不知道 pager 沒了），保留成 no-op 讓呼叫端零改動。 */
+/* lite OS 又有水平 pager 了(通知 | 控制中心,由 clock 建在上 tile 裡)。通知列表
+   拖曳中央卡時會呼叫這裡關掉 pager 的水平捲動,放開再打開。非 lite = 沒有 pager,no-op。 */
+static lv_obj_t *s_hpager = NULL;
+void lv_top_panel_set_hpager(lv_obj_t *pager)
+{
+    s_hpager = pager;
+}
+
 void lv_top_panel_set_hor_enabled(bool enabled)
 {
-    (void)enabled;
+    if (s_hpager == NULL || !lv_obj_is_valid(s_hpager))
+        return;
+    if (enabled)
+        lv_obj_add_flag(s_hpager, LV_OBJ_FLAG_SCROLLABLE);
+    else
+        lv_obj_clear_flag(s_hpager, LV_OBJ_FLAG_SCROLLABLE);
 }
 
 /* 面板不再有設備列 / 媒體頁；R47 之後右側也只有固定一格的控制中心 + App List，
@@ -279,6 +290,7 @@ void lv_top_panel_deinit(void)
     s_layer_parent = NULL;
     s_tile = NULL;
     s_opened = false;
+    s_hpager = NULL;
 }
 
 lv_obj_t *lv_top_panel_create(lv_obj_t *tile, lv_obj_t *layer_parent)

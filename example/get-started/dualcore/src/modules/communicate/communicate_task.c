@@ -1031,6 +1031,23 @@ bool commu_send_phone_tab_pick(int index)
     LOG_I("send phone tab pick %d -> %s", index, ok ? "ok" : "FAIL");
     return ok;
 }
+/* watch→phone (SKAI_LINK): 電腦多工清單點了第幾列 (see KEY_PC_TASK_PICK)。 */
+bool commu_send_pc_task_pick(const char *device_id, int index)
+{
+    if (device_id == NULL) device_id = "";
+    char json[24 + SYNCED_DEVICE_ID_LEN]; /* {"device":"<uuid>","i":63} */
+    int n = rt_snprintf(json, sizeof(json), "{\"device\":\"%s\",\"i\":%d}",
+                        device_id, index);
+    if (n <= 0 || n >= (int)sizeof(json)) return false;
+    bool ok = commu_send_string(SKAI_LINK_COMMAND_ID, KEY_PC_TASK_PICK, json);
+    LOG_I("send pc task pick %d -> %s", index, ok ? "ok" : "FAIL");
+    return ok;
+}
+/* watch→phone (SKAI_LINK): 進下方頁時要一份最新的電腦多工清單 (see KEY_PC_TASKS_REQ)。 */
+bool commu_send_pc_tasks_req(void)
+{
+    return commu_send_string(SKAI_LINK_COMMAND_ID, KEY_PC_TASKS_REQ, "{}");
+}
 /* watch→phone (SKAI_LINK): 側立手寫 ink 串流 (see KEY_HANDWRITE contract)。點批次是
    變長度陣列,固定欄位 builder 不合用 — caller (bloc_motion_tracking / hid_mouse) 自組
    JSON。上傳由 caller 節流(~25Hz);無 per-frame log,同 mouse move / dial 防洗版。 */

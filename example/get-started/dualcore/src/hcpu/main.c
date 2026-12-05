@@ -560,6 +560,42 @@ static bool adv_worker_queued;
 static volatile bool adv_delete_pending;
 static volatile bool bluetooth_broadcasting_status;
 
+/* ── 手機 + 電腦雙連線(lite OS, 2026-12-05)──────────────────────────────────
+   ADR-0008 起是「單一主連線」:任何一條連上就停廣播、斷線只認最後連上的那條。lite OS
+   要讓電腦用 BLE HID 跟手機同時連著,所以連線改按遮罩逐條追蹤:
+     - 連線數 < BLE_APP_MAX_LINKS 且允許第二條時,連上之後仍以慢速間隔繼續廣播,
+       讓電腦(或斷掉的手機)連進來;
+     - 斷線逐條處理,只有全部斷光才回到 DISCONNECTED。
+   s_second_link_allowed 只有 lite OS 會打開 —— 非 lite 版行為與 ADR-0008 完全相同。 */
+#define BLE_APP_MAX_LINKS 2
+void ble_app_advertising_start(bool mouse_mode, bool pairing_mode);
+static volatile uint8_t s_link_mask; /* bit n = conn_idx n 連著(conn_idx < 8) */
+static volatile bool s_second_link_allowed;
+
+uint8_t ble_app_link_count(void)
+{
+    uint8_t m = s_link_mask, n = 0;
+    while (m)
+    {
+        n += m & 1u;
+        m >>= 1;
+    }
+    return n;
+}
+
+bool ble_app_link_is_up(uint8_t conn_idx)
+{
+    return conn_idx < 8 && (s_link_mask & (1u << conn_idx)) != 0;
+}
+
+/* 廣播是否還有空位(呼叫端持有 critical section 或接受 race 的讀取)。 */
+static bool adv_link_slot_free(void)
+{
+    if (SkaiWatchSys.gap_conn_state != GAP_CONN_STATE_CONNECTED)
+        return true;
+    return s_second_link_allowed && ble_app_link_count() < BLE_APP_MAX_LINKS;
+}
+
 static void adv_backoff_start(void);
 static void adv_backoff_stop(void);
 
@@ -592,6 +628,12 @@ void skaiwalk_ble_gap_connected_ind(ble_gap_connect_ind_t *ind)
        disconnect starts the quick-reconnect window again. */
     adv_backoff_stop();
     s_adv_interval = ADV_INTERVAL_FAST;
+    /* lite OS:還有空位 = 繼續以慢速廣播,讓第二台(電腦)連得進來。 */
+    if (s_second_link_allowed && ble_app_link_count() < BLE_APP_MAX_LINKS)
+    {
+        s_adv_interval = s_adv_slow;
+        ble_app_advertising_start(false, false);
+    }
 }
 
 void skaiwalk_ble_gap_update_conn_param_ind(
@@ -608,9 +650,31 @@ void skaiwalk_ble_gap_update_conn_param_ind(
 void skaiwalk_disconnected_ind(ble_gap_disconnected_ind_t *ind)
 {
     skai_trail(TR_BLE, (uint16_t)((uint16_t)ind->reason << 8), RT_NULL);
-    if (g_app_env.conn_idx != ind->conn_idx)
-        return;
-    SkaiWatchSys.gap_conn_state = GAP_CONN_STATE_DISCONNECTED;
+    if (!s_second_link_allowed)
+    {
+        /* ADR-0008 單一主連線:只認最後連上的那條。 */
+        if (g_app_env.conn_idx != ind->conn_idx)
+            return;
+        SkaiWatchSys.gap_conn_state = GAP_CONN_STATE_DISCONNECTED;
+    }
+    else
+    {
+        /* 雙連線:遮罩已在 ble_app_event_handler 清掉這條;還有別條就仍是 CONNECTED,
+           env 的「目前連線」改指向還活著的那條(RSSI/TPC 讀它)。 */
+        if (ble_app_link_count() == 0)
+            SkaiWatchSys.gap_conn_state = GAP_CONN_STATE_DISCONNECTED;
+        else if (g_app_env.conn_idx == ind->conn_idx)
+        {
+            for (uint8_t i = 0; i < 8; i++)
+            {
+                if (ble_app_link_is_up(i))
+                {
+                    g_app_env.conn_idx = i;
+                    break;
+                }
+            }
+        }
+    }
     if (phone_device_idx == ind->conn_idx)
     {
         LOG_I("Disconnected from %d", ind->conn_idx);
@@ -640,6 +704,10 @@ void skaiwalk_disconnected_ind(ble_gap_disconnected_ind_t *ind)
         g_ble_perf_is_fast = false;
         g_ble_perf_level = BLE_PERF_SLOW;
         g_phy_2m = false; /* a fresh link starts at 1M (D) */
+        /* 雙連線:手機斷了,它的 conn_idx 之後可能被電腦重用 —— 不能讓電腦被當成手機。
+           手機重連後的 LOGIN/BOND 會再設回來(set_main_phonepeer_addr)。 */
+        if (s_second_link_allowed)
+            phone_device_idx = 0xFF;
     }
     /* A peer can disconnect before it subscribes or becomes phone_device_idx. */
     adv_backoff_start();
@@ -1143,7 +1211,7 @@ static void adv_backoff_timer_cb(void *param)
 {
     (void)param;
     rt_enter_critical();
-    if (SkaiWatchSys.gap_conn_state == GAP_CONN_STATE_CONNECTED)
+    if (!adv_link_slot_free())
     {
         rt_exit_critical();
         return;
@@ -1365,8 +1433,7 @@ static uint8_t ble_app_advertising_event(uint8_t event, void *context,
         }
 #endif
         bluetooth_broadcasting_status = evt->status == HL_ERR_NO_ERROR;
-        if (bluetooth_broadcasting_status &&
-            SkaiWatchSys.gap_conn_state == GAP_CONN_STATE_CONNECTED)
+        if (bluetooth_broadcasting_status && !adv_link_slot_free())
             sibles_advertising_stop(g_app_advertising_context);
         if (!is_sleep_mode())
         {
@@ -1410,8 +1477,7 @@ uint8_t sibles_advertising_disc_mode_get()
 void ble_app_advertising_start(bool mouse_mode, bool pairing_mode)
 {
     rt_enter_critical();
-    if (g_app_env.is_power_on &&
-        SkaiWatchSys.gap_conn_state != GAP_CONN_STATE_CONNECTED)
+    if (g_app_env.is_power_on && adv_link_slot_free())
     {
         if (mouse_mode || pairing_mode)
             adv_backoff_start();
@@ -1428,8 +1494,7 @@ static void ble_app_apply_adv_request(void)
 {
     rt_enter_critical();
     adv_worker_queued = false;
-    if (!adv_request_pending || adv_delete_pending ||
-        SkaiWatchSys.gap_conn_state == GAP_CONN_STATE_CONNECTED)
+    if (!adv_request_pending || adv_delete_pending || !adv_link_slot_free())
     {
         rt_exit_critical();
         return;
@@ -1556,7 +1621,7 @@ static void ble_app_apply_adv_request(void)
 #endif
     para.evt_handler = ble_app_advertising_event;
 
-    if (SkaiWatchSys.gap_conn_state != GAP_CONN_STATE_CONNECTED &&
+    if (adv_link_slot_free() &&
         sibles_advertising_init(g_app_advertising_context, &para) == SIBLES_ADV_NO_ERR)
         sibles_advertising_start(g_app_advertising_context);
 
@@ -1855,6 +1920,26 @@ int ble_app_init(void)
 }
 INIT_APP_EXPORT(ble_app_init);
 
+/* lite OS:允許第二條連線(電腦)。開了就立刻補一次廣播(連線中 = 慢速)。 */
+void ble_app_second_link_allow(bool on)
+{
+    s_second_link_allowed = on;
+    if (on)
+    {
+        if (SkaiWatchSys.gap_conn_state == GAP_CONN_STATE_CONNECTED)
+            s_adv_interval = s_adv_slow;
+        ble_app_advertising_start(false, false);
+    }
+}
+
+/* lite OS「配對電腦」:快速廣播(之後照 backoff 慢下來),HID 外觀 = 滑鼠。 */
+void ble_app_pc_pairing_start(void)
+{
+    s_second_link_allowed = true;
+    s_adv_interval = ADV_INTERVAL_FAST;
+    ble_app_advertising_start(true, true);
+}
+
 uint8_t peer_addr[6];
 void set_main_phonepeer_addr(void)
 {
@@ -1884,6 +1969,8 @@ int ble_app_event_handler(uint16_t event_id, uint8_t *data, uint16_t len,
     case BLE_GAP_CONNECTED_IND:
     {
         ble_gap_connect_ind_t *ind = (ble_gap_connect_ind_t *)data;
+        if (ind->conn_idx < 8)
+            s_link_mask |= (uint8_t)(1u << ind->conn_idx);
         env->conn_idx = ind->conn_idx;
         env->conn_para.conn_interval = ind->con_interval;
         env->conn_para.peer_addr_type = ind->peer_addr_type;
@@ -1936,12 +2023,17 @@ int ble_app_event_handler(uint16_t event_id, uint8_t *data, uint16_t len,
     case BLE_GAP_DISCONNECTED_IND:
     {
         ble_gap_disconnected_ind_t *ind = (ble_gap_disconnected_ind_t *)data;
+        if (ind->conn_idx < 8)
+            s_link_mask &= (uint8_t)~(1u << ind->conn_idx);
+        bool was_phone = (phone_device_idx == ind->conn_idx);
         skaiwalk_disconnected_ind(ind);
-        env->data.is_audio_subscribed = 0;
+        if (!s_second_link_allowed || was_phone)
+            env->data.is_audio_subscribed = 0;
 
-        // Reset HID configuration on disconnect
+        // Reset HID configuration on disconnect — per link: the PC's HID
+        // subscription must survive the phone dropping (and vice versa).
         commu_web_control_disconnect();
-        ble_hid_reset_on_disconnect();
+        ble_hid_on_link_down(ind->conn_idx);
 
         LOG_I("BLE_GAP_DISCONNECTED_IND reason:%d", ind->reason);
 

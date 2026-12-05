@@ -3248,7 +3248,9 @@ static void motion_tracking_in_hcpu(motion_data_t *motion_data)
 {
     static Quaternion prev_global_quat = {.w = 1, .x = 0, .y = 0, .z = 0};
     watch_sensor_motion_data = motion_data;
-#if ENABLE_WAVEFORM_CAPTURE
+#if ENABLE_WAVEFORM_CAPTURE && !defined(APP_WATCH_LITE_OS)
+    /* Lite OS: no tap/release recognition, so no stage-1 window cutting either
+       (the 100 Hz capture only feeds the TFLite stage 2). */
     // Process waveform capture for gesture recognition (migrated from LCPU)
     // This runs regardless of UI state to capture gestures consistently
     if (!is_sleep_mode())

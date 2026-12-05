@@ -71,6 +71,7 @@
 #include "bloc_peripheral.h"
 #include "bloc_weather.h"
 #include "lv_ext_resource_manager.h"
+#include "pc_link.h"
 
 #define DBG_TAG "app.clock"
 #define DBG_LVL DBG_LOG
@@ -689,7 +690,8 @@ static lv_timer_t *s_face_swipe_keepalive = NULL;
 static lv_coord_t s_face_swipe_start_x;
 static lv_coord_t s_face_swipe_start_y;
 static bool s_face_swipe_locked;
-static int s_face_swipe_route; /* 0 none, 1 skaibar(rightward), 2 app list(leftward), 3 vertical */
+static int s_face_swipe_route; /* 0 none, 1 skaibar(rightward), 2 app list(leftward), 3 vertical,
+                                  4 lite OS: computer touchpad (horizontal drag) */
 static void face_swipe_catcher_create(lv_obj_t *parent); /* defined further below */
 
 /* 錶盤長按 + 水平左右搖兩下 → 開滑鼠 app (founder 2026-08-04)。
@@ -1410,6 +1412,18 @@ static void face_swipe_catcher_cb(lv_event_t *e)
         /* arm 後用放寬的容許值判「在滑」;一旦真的鎖定 route,照既有邏輯拉清單,
            同時停止聽搖晃(founder:有滑動就不要觸發)。 */
         lv_coord_t slop = s_face_shake_armed ? FACE_SHAKE_SLOP : FACE_SWIPE_SLOP;
+#ifdef APP_WATCH_LITE_OS
+        /* lite OS:沒有左右頁 —— 水平拖 = 叫出電腦觸控板,這一筆就直接開始移動游標
+           (觸控板浮層亮起來之後的觸碰都由它自己收)。 */
+        if (!s_face_swipe_locked && LV_ABS(dx) > slop && LV_ABS(dx) > LV_ABS(dy))
+        {
+            s_face_swipe_locked = true;
+            s_face_swipe_route = 4;
+            pc_touchpad_show();
+            pc_touchpad_touch_begin(s_face_swipe_start_x, s_face_swipe_start_y);
+        }
+        else
+#endif
         if (!s_face_swipe_locked && LV_ABS(dx) > slop && LV_ABS(dx) > LV_ABS(dy))
         {
             /* Clearly-horizontal pull → claim it. ADR-0020:
@@ -1458,6 +1472,10 @@ static void face_swipe_catcher_cb(lv_event_t *e)
             extern void clock_main_notify_follow_update(lv_coord_t);
             clock_main_notify_follow_update(dy);
         }
+        else if (s_face_swipe_locked && s_face_swipe_route == 4)
+        {
+            pc_touchpad_touch_move(pt.x, pt.y);
+        }
     }
     else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST)
     {
@@ -1485,6 +1503,18 @@ static void face_swipe_catcher_cb(lv_event_t *e)
             extern void clock_main_notify_follow_end(lv_coord_t, lv_coord_t);
             clock_main_notify_follow_end(dy, v.y);
         }
+        else if (s_face_swipe_locked && s_face_swipe_route == 4)
+        {
+            pc_touchpad_touch_end(pt.x, pt.y);
+        }
+#ifdef APP_WATCH_LITE_OS
+        else if (!s_face_swipe_locked && code == LV_EVENT_RELEASED &&
+                 !s_face_shake_armed)
+        {
+            /* 點一下錶盤 = 叫出觸控板(這一下本身不點擊電腦)。 */
+            pc_touchpad_show();
+        }
+#endif
         s_face_swipe_locked = false;
         s_face_swipe_route = 0;
         face_shake_disarm(); /* 放開手指=這次搖晃視窗結束(沒湊滿兩下就作廢) */
@@ -1550,6 +1580,10 @@ static void app_clock_main_init(lv_obj_t *scr)
     // Initialize media header
     extern void lv_dial_header_builder(lv_obj_t * parent);
     lv_dial_header_builder(scr);
+#ifdef APP_WATCH_LITE_OS
+    /* 電腦觸控板浮層(隱藏;碰錶盤才浮現)。 */
+    pc_touchpad_attach(p_app_clock_main->clock_container);
+#endif
 
 #ifdef BSP_USING_UI_HANDLER
     lvgl_msg_handler.handle_watchface = handle_watchface_changed_cb;
@@ -1756,6 +1790,7 @@ rt_int32_t clock_on_pause(void)
     }
     s_face_swipe_catcher = NULL;
     face_shake_disarm(); /* catcher 沒了就收不到 RELEASED,別讓搖晃偵測留在 on */
+    pc_touchpad_hide(); /* 開別的 app = 觸控板收起(下次碰錶盤再叫) */
     dial_media_header_deinit();
     rt_list_for_each(pos, (&p_app_clock_main->list))
     {
@@ -1781,6 +1816,7 @@ void clock_on_stop(void)
     }
     s_face_swipe_catcher = NULL;
     face_shake_disarm(); /* 同 clock_on_pause:UI 拆了就沒有 RELEASED 來收尾 */
+    pc_touchpad_detach();
     {
         extern void instruction_list_bar_set_visible(bool visible);
         instruction_list_bar_set_visible(false);

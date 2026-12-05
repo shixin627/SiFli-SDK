@@ -82,6 +82,10 @@ static struct touch_state hid_touch_state;
 
 static uint8_t ctrl_point;
 static uint8_t g_conn_idx = 0;
+/* 哪些連線訂閱了 HID 報告(bit n = conn_idx n)。CCCD 旗標是全域的,但手機與電腦可以
+   同時連著(lite OS):只有最後一個 HID 訂閱者斷線時才能清旗標,否則手機一斷電腦的
+   觸控板就死了。 */
+static uint8_t s_hid_sub_mask = 0;
 static ble_hid_data_t *g_hid_data = NULL;
 
 /* Device-page trackpad relay switch. When set, the BLE_HID_Mouse_* primitives
@@ -661,6 +665,10 @@ uint8_t ble_hids_gatts_set_cbk(uint8_t conn_idx, sibles_set_cbk_t *para)
     if (!g_hid_data)
         return 0;
 
+    if (conn_idx < 8 && para->len > 0 && para->idx != HIDS_IDX_CTRL_VAL &&
+        *(para->value) != 0)
+        s_hid_sub_mask |= (uint8_t)(1u << conn_idx);
+
     LOG_I("HIDS set: idx=%d", para->idx);
     switch (para->idx)
     {
@@ -1023,6 +1031,19 @@ void ble_hid_reset_on_disconnect(void)
 #ifdef HID_TOUCHSCREEN
     g_hid_data->is_touchscreen_config_on = 0;
 #endif
+}
+
+void ble_hid_on_link_down(uint8_t conn_idx)
+{
+    if (conn_idx < 8)
+        s_hid_sub_mask &= (uint8_t)~(1u << conn_idx);
+    if (s_hid_sub_mask == 0)
+        ble_hid_reset_on_disconnect();
+}
+
+uint8_t ble_hid_subscriber_mask(void)
+{
+    return s_hid_sub_mask;
 }
 
 /**********************HID Input Functions - Mouse
@@ -1578,6 +1599,29 @@ void BLE_HID_Keyboard_Multitask(bool state)
         HID_KEY_SEND();
         rt_thread_mdelay(50);
         HID_KEY_CLEAR(KEY_ESC);
+        HID_KEY_SEND();
+    }
+}
+
+/* 按住 modifier(0 = 無)+ 點一下 key,再放開 modifier。usage 是 HID Keyboard
+   page 的值(modifier 用 0xE0..0xE7)。會 block ~150 ms,別在 GUI thread 連發。 */
+void BLE_HID_Keyboard_Combo(uint8_t modifier, uint8_t key)
+{
+    if (modifier)
+    {
+        HID_KEY_SET(modifier);
+        HID_KEY_SEND();
+        rt_thread_mdelay(50);
+    }
+    HID_KEY_SET(key);
+    HID_KEY_SEND();
+    rt_thread_mdelay(50);
+    HID_KEY_CLEAR(key);
+    HID_KEY_SEND();
+    if (modifier)
+    {
+        rt_thread_mdelay(50);
+        HID_KEY_CLEAR(modifier);
         HID_KEY_SEND();
     }
 }

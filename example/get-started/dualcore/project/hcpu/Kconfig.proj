@@ -15,6 +15,17 @@ config FREETYPE_TINY_FONT_FULL
     bool
     default y
 
+config APP_WATCH_LITE_OS
+    bool "Lite watch OS: phone sync + PC touchpad, only QR code / Settings apps"
+    default y
+    help
+        Branch feat/watch-lite-pc-touchpad. Strips every built-in app except
+        QR code and Settings (system pieces - notifications, incoming call,
+        media sync, battery, onboarding, HID mouse core - stay). Removes the
+        left action list and the right control-center column; the top panel
+        becomes notifications | control center, the bottom page lists the
+        PC's open windows, and touching the watch face raises a PC touchpad.
+
 config EMOJI_SUPPORT
     bool "Enable emoji image rendering support"
     default y

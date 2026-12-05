@@ -728,6 +728,39 @@ void phone_tabs_apply_pending(void)
     rt_free(buf);
 }
 
+/* ── 0x32: 電腦多工清單(phone→watch) ── 同 phone_tabs 單槽交接;只留最新一筆。 */
+static char *s_pc_tasks_pending = NULL;
+
+static void handle_pc_tasks(uint8_t *pValue, uint16_t length)
+{
+    if (pValue == NULL || length == 0) return;
+    char *buf = (char *)rt_malloc((rt_size_t)length + 1);
+    if (buf == NULL) return;
+    memcpy(buf, pValue, length);
+    buf[length] = '\0';
+    rt_base_t level = rt_hw_interrupt_disable();
+    char *old = s_pc_tasks_pending;
+    s_pc_tasks_pending = buf;
+    rt_hw_interrupt_enable(level);
+    if (old != NULL) rt_free(old);
+    lvgl_msg_t msg;
+    msg.type = LVGL_MSG_TYPE_PC_TASKS_RAW;
+    lvgl_send_msg(msg);
+}
+
+/* GUI thread(ui_handler LVGL_MSG_TYPE_PC_TASKS_RAW)。 */
+void pc_tasks_apply_pending(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    char *buf = s_pc_tasks_pending;
+    s_pc_tasks_pending = NULL;
+    rt_hw_interrupt_enable(level);
+    if (buf == NULL) return;
+    extern void pc_link_set_tasks_json(const char *json);
+    pc_link_set_tasks_json(buf);
+    rt_free(buf);
+}
+
 /* phone→watch (DOWNLINK) KEY_AI_PROVIDERS 0x31 {"p":["chatgpt","claude","gemini"]} —
    手機 app 目前綁定的訂閱制 AI 平台。手錶 app 清單只畫這幾顆(下次進控制頁懶建時生效)。
    解析失敗/形狀不對 = 整包丟掉、維持現值;不認得的名字略過(前向相容,新平台不會讓舊錶清空)。 */
@@ -900,6 +933,14 @@ void resolve_skailink_command(uint8_t key, uint8_t *pValue, uint16_t length)
     case KEY_PHONE_TABS:
         /* phone→watch (DOWNLINK): 手機前台的分頁清單,滑鼠模式左右切換跟著它走。 */
         handle_phone_tabs(pValue, length);
+        break;
+    case KEY_PC_TASKS:
+        /* phone→watch (DOWNLINK): 電腦多工清單(錶盤下方頁)。 */
+        handle_pc_tasks(pValue, length);
+        break;
+    case KEY_PC_TASK_PICK:
+    case KEY_PC_TASKS_REQ:
+        LOG_W("skailink: key 0x%02x is uplink-only", key);
         break;
     default:
         LOG_W("skailink: unknown key 0x%02x", key);

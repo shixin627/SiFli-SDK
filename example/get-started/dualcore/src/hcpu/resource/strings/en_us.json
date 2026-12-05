@@ -218,5 +218,13 @@
   "call_connecting": "Connecting...",
   "call_answer_failed": "Could not answer - use your phone",
   "call_hangup_failed": "Could not hang up - use your phone",
-  "timer_times_up": "Time is up"
+  "timer_times_up": "Time is up",
+  "pc_touchpad": "Touchpad",
+  "pc_not_connected": "Computer not connected",
+  "pc_pair_hint": "Control Center > Pair Computer",
+  "pc_pair": "Pair Computer",
+  "pc_pairing": "Pairing... add Skaiwalk Air in your computer's Bluetooth settings",
+  "pc_tasks_empty": "No windows synced yet",
+  "pc_tasks_hint": "Open the Skaiwalk desktop app on your computer",
+  "settings_short": "Settings"
 }

@@ -1,0 +1,249 @@
+/**
+ * @file pc_link.c
+ * @brief Lite watch OS: computer link — connection identity, pairing, the
+ *        multitask gesture and the computer's window list. See pc_link.h.
+ */
+#include <rtthread.h>
+#include <string.h>
+#include <cJSON.h>
+#include "lvgl.h"
+#include "pc_link.h"
+#include "ble_hid.h"
+#include "communicate_task.h"
+
+#define DBG_TAG "pc_link"
+#define DBG_LVL DBG_LOG
+#include <rtdbg.h>
+
+/* HID Keyboard page usages used by the multitask gesture. */
+#define HID_USAGE_LCTRL 0xE0
+#define HID_USAGE_LGUI 0xE3
+#define HID_USAGE_TAB 0x2B
+#define HID_USAGE_ESC 0x29
+#define HID_USAGE_UP 0x52
+
+#ifndef BSP_USING_PC_SIMULATOR
+extern uint8_t get_main_phonepeer_conn_idx(void);
+extern bool ble_app_link_is_up(uint8_t conn_idx);
+extern void ble_app_second_link_allow(bool on);
+extern void ble_app_pc_pairing_start(void);
+#endif
+
+/* -------------------------------------------------------------------------- */
+/* link                                                                       */
+/* -------------------------------------------------------------------------- */
+
+uint8_t pc_link_conn_idx(void)
+{
+#ifndef BSP_USING_PC_SIMULATOR
+    /* The computer is the link that subscribed to HID reports and is not the
+       logged-in phone. A HID subscription is required, not just "the other
+       link": before the phone logs in its link would otherwise be mistaken for
+       the computer, and a link without a subscription can't receive reports. */
+    uint8_t phone = get_main_phonepeer_conn_idx();
+    uint8_t subs = ble_hid_subscriber_mask();
+    for (uint8_t i = 0; i < 8; i++)
+    {
+        if (i != phone && (subs & (1u << i)) && ble_app_link_is_up(i))
+            return i;
+    }
+#endif
+    return 0xFF;
+}
+
+bool pc_link_connected(void)
+{
+    return pc_link_conn_idx() != 0xFF;
+}
+
+bool pc_link_select_hid_target(void)
+{
+    uint8_t idx = pc_link_conn_idx();
+    if (idx == 0xFF)
+        return false;
+    /* Direct BLE HID to the computer — never the phone-relayed mouse route. */
+    ble_hid_mouse_set_app_route(false);
+    ble_hid_mouse_set_web_route(false);
+    ble_hid_set_conn_idx(idx);
+    return true;
+}
+
+void pc_link_pair_start(void)
+{
+#ifndef BSP_USING_PC_SIMULATOR
+    LOG_I("pair computer: advertising");
+    ble_app_pc_pairing_start();
+#endif
+}
+
+/* -------------------------------------------------------------------------- */
+/* multitask gesture — worker thread (each key combo blocks ~150 ms)          */
+/* -------------------------------------------------------------------------- */
+
+enum
+{
+    PC_CMD_MT_ENTER = 1,
+    PC_CMD_MT_EXIT,
+};
+
+static rt_mq_t s_mq = RT_NULL;
+static volatile bool s_mt_open;   /* we opened the multitask view */
+static volatile bool s_mt_picked; /* a window was picked while it was open */
+static pc_os_t s_os = PC_OS_WINDOWS;
+
+static void pc_link_worker(void *param)
+{
+    (void)param;
+    uint8_t cmd;
+    while (1)
+    {
+        if (rt_mq_recv(s_mq, &cmd, sizeof(cmd), RT_WAITING_FOREVER) != RT_EOK)
+            continue;
+        if (!pc_link_select_hid_target())
+        {
+            LOG_W("multitask cmd %d: no computer connected", cmd);
+            continue;
+        }
+        if (cmd == PC_CMD_MT_ENTER)
+        {
+            /* TODO(stage 2): a Windows Precision Touchpad descriptor would let
+               us stream a real three-finger swipe that follows the finger;
+               until then the system shortcut opens the same view. */
+            if (s_os == PC_OS_MAC)
+                BLE_HID_Keyboard_Combo(HID_USAGE_LCTRL, HID_USAGE_UP);
+            else
+                BLE_HID_Keyboard_Combo(HID_USAGE_LGUI, HID_USAGE_TAB);
+        }
+        else if (cmd == PC_CMD_MT_EXIT)
+        {
+            BLE_HID_Keyboard_Combo(0, HID_USAGE_ESC);
+        }
+    }
+}
+
+static void pc_link_post(uint8_t cmd)
+{
+    if (s_mq == RT_NULL)
+        return;
+    if (rt_mq_send(s_mq, &cmd, sizeof(cmd)) != RT_EOK)
+        LOG_W("cmd %d dropped (queue full)", cmd);
+}
+
+void pc_link_multitask_enter(void)
+{
+    if (!pc_link_connected())
+        return;
+    s_mt_open = true;
+    s_mt_picked = false;
+    pc_link_post(PC_CMD_MT_ENTER);
+}
+
+void pc_link_multitask_exit(void)
+{
+    if (!s_mt_open)
+        return;
+    s_mt_open = false;
+    if (s_mt_picked)
+        return; /* the desktop closed the view when it activated the window */
+    pc_link_post(PC_CMD_MT_EXIT);
+}
+
+/* -------------------------------------------------------------------------- */
+/* window list                                                                */
+/* -------------------------------------------------------------------------- */
+
+static pc_task_t s_tasks[PC_TASKS_MAX];
+static int s_task_count;
+static char s_device_id[48];
+static char s_name[32];
+static void (*s_listener)(void);
+
+int pc_link_task_count(void) { return s_task_count; }
+
+const pc_task_t *pc_link_task(int index)
+{
+    return (index >= 0 && index < s_task_count) ? &s_tasks[index] : NULL;
+}
+
+const char *pc_link_name(void) { return s_name; }
+pc_os_t pc_link_os(void) { return s_os; }
+
+void pc_link_set_tasks_listener(void (*cb)(void)) { s_listener = cb; }
+
+static void copy_str(char *dst, size_t cap, const cJSON *j)
+{
+    const char *src = cJSON_IsString(j) ? j->valuestring : "";
+    rt_strncpy(dst, src, cap - 1);
+    dst[cap - 1] = '\0';
+}
+
+void pc_link_set_tasks_json(const char *json)
+{
+    cJSON *root = cJSON_Parse(json);
+    cJSON *list = root ? cJSON_GetObjectItem(root, "t") : NULL;
+    if (!cJSON_IsObject(root) || !cJSON_IsArray(list))
+    {
+        LOG_W("pc tasks: malformed payload");
+        cJSON_Delete(root);
+        return;
+    }
+    copy_str(s_device_id, sizeof(s_device_id), cJSON_GetObjectItem(root, "device"));
+    copy_str(s_name, sizeof(s_name), cJSON_GetObjectItem(root, "name"));
+    {
+        cJSON *os = cJSON_GetObjectItem(root, "os");
+        s_os = (cJSON_IsString(os) && strcmp(os->valuestring, "mac") == 0)
+                   ? PC_OS_MAC
+                   : PC_OS_WINDOWS;
+    }
+    s_task_count = 0;
+    cJSON *row = NULL;
+    cJSON_ArrayForEach(row, list)
+    {
+        if (s_task_count >= PC_TASKS_MAX)
+            break;
+        if (!cJSON_IsArray(row))
+            continue;
+        pc_task_t *t = &s_tasks[s_task_count++];
+        copy_str(t->title, sizeof(t->title), cJSON_GetArrayItem(row, 0));
+        copy_str(t->app, sizeof(t->app), cJSON_GetArrayItem(row, 1));
+    }
+    cJSON_Delete(root);
+    LOG_I("pc tasks: %d windows from '%s'", s_task_count, s_name);
+    if (s_listener)
+        s_listener();
+}
+
+void pc_link_request_tasks(void)
+{
+    commu_send_pc_tasks_req();
+}
+
+void pc_link_pick_task(int index)
+{
+    if (index < 0 || index >= s_task_count)
+        return;
+    if (s_mt_open)
+        s_mt_picked = true;
+    commu_send_pc_task_pick(s_device_id, index);
+}
+
+/* -------------------------------------------------------------------------- */
+
+static int pc_link_init(void)
+{
+    s_mq = rt_mq_create("pc_link", sizeof(uint8_t), 4, RT_IPC_FLAG_FIFO);
+    rt_thread_t tid = rt_thread_create("pc_link", pc_link_worker, RT_NULL, 1024,
+                                       20, RT_THREAD_TICK_DEFAULT);
+    if (s_mq == RT_NULL || tid == RT_NULL)
+    {
+        LOG_E("init failed");
+        return -RT_ENOMEM;
+    }
+    rt_thread_startup(tid);
+#if defined(APP_WATCH_LITE_OS) && !defined(BSP_USING_PC_SIMULATOR)
+    /* The lite OS keeps a slot open for the computer next to the phone. */
+    ble_app_second_link_allow(true);
+#endif
+    return RT_EOK;
+}
+INIT_APP_EXPORT(pc_link_init);

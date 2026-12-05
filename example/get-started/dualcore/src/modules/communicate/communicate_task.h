@@ -171,6 +171,8 @@ bool commu_send_gesture_click_mode(bool on);           /* -> KEY_GESTURE_CLICK (
 bool commu_send_dial_dir(const char *phase, int dir, int mag); /* -> KEY_DIAL_DIR (0x1a) */
 bool commu_send_device_drag(int permille, const char *to_device_id, int to_tab); /* -> KEY_DEVICE_DRAG (0x26) */
 bool commu_send_phone_tab_pick(int index); /* -> KEY_PHONE_TAB_PICK (0x2d) */
+bool commu_send_pc_task_pick(const char *device_id, int index); /* -> KEY_PC_TASK_PICK (0x33) */
+bool commu_send_pc_tasks_req(void); /* -> KEY_PC_TASKS_REQ (0x34) */
 /* 側立手寫 ink 串流:caller 自組 JSON({"ph":"start|d|m|h|u|end",...},變長點批次)。
    Full contract at KEY_HANDWRITE. */
 bool commu_send_handwrite(const char *json); /* -> KEY_HANDWRITE (0x1b) */

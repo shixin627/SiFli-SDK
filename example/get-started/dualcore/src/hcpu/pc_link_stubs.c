@@ -337,6 +337,11 @@ bool ble_hid_mouse_relay_route(void) { return false; }
 /* communicate_parse_skailink.c — owning TU excluded on PC */ void tv_state_apply_pending(void) { }
 /* communicate_parse_skailink.c — owning TU excluded on PC */ void voice_ai_result_apply_pending(void) { }
 /* communicate_parse_skailink.c — owning TU excluded on PC */ void phone_tabs_apply_pending(void) { }
+/* communicate_parse_skailink.c — owning TU excluded on PC */ void pc_tasks_apply_pending(void) { }
+/* communicate_task.h */ bool commu_send_pc_task_pick(const char *device_id, int index) { (void)device_id; (void)index; return false; }
+/* communicate_task.h */ bool commu_send_pc_tasks_req(void) { return false; }
+/* ble_hid.h */ void BLE_HID_Keyboard_Combo(uint8_t modifier, uint8_t key) { (void)modifier; (void)key; }
+/* ble_hid.h */ void BLE_HID_Mouse_Move(int8_t dx, int8_t dy) { (void)dx; (void)dy; }
 
 /* Radio/DFU adapter: notification parsing itself runs unchanged on PC. */
 void mark_ota_started(void) { }

@@ -350,6 +350,21 @@ extern "C"
              桌面不在線/憑證失效 = 手機推一則 assistant 訊息說明原因,手錶照常顯示,不另設錯誤碼。
            Keep in lockstep with WatchProtocol.kt/.swift SKAILINK_KEY_AI_PROVIDERS. ── */
         KEY_AI_PROVIDERS = 0x31,
+        /* ── 電腦多工清單(lite OS,founder 2026-12-05):錶盤往上拉的下方頁 = 那台電腦
+           目前開著的視窗(= Windows Win+Tab / macOS Mission Control 看到的那些),點一列
+           就在電腦上切到那個視窗。手錶本身用 BLE HID 直連電腦(觸控板/多工手勢),視窗
+           清單則由桌面端經手機轉送(HID 帶不了資料)。
+           phone→watch (DOWNLINK) 0x32 {"device":"<id>","name":"<電腦名>","os":"win"|"mac",
+             "t":[["<視窗標題>","<app 名>"],…]}:順序 = 多工畫面的順序(最近使用在前),手錶
+             最多留 PC_TASKS_MAX 筆;[] = 沒有視窗。"os" 決定多工手勢的鍵位(缺省 win)。
+           watch→phone (UPLINK)   0x33 {"device":"<id>","i":<列>}:使用者點了第幾列 → 桌面
+             把該視窗帶到前景(同時結束多工畫面)。
+           watch→phone (UPLINK)   0x34 {}:手錶進下方頁時要一份最新清單(Data 路徑沒有 pull,
+             這是手錶唯一能主動拿清單的方式)。
+           Keep in lockstep with WatchProtocol.kt/.swift SKAILINK_KEY_PC_TASKS(_PICK/_REQ). ── */
+        KEY_PC_TASKS = 0x32,
+        KEY_PC_TASK_PICK = 0x33,
+        KEY_PC_TASKS_REQ = 0x34,
     } SKAI_LINK_KEY;
 
     /* Dispatched from communicate_parse.c for cmd_id == SKAI_LINK_COMMAND_ID.
