@@ -4128,7 +4128,8 @@ static void dial_hold_timer_cb(lv_timer_t *t)
 #ifdef APP_WATCH_LITE_OS
     /* lite(電腦觸控板):按住不動滿 DIAL_HOLD_TO_START_MS 當下就送右鍵,不等放開
        (founder 2026-12-05)。這一按就此結束拖曳判定:之後手指滑只移游標(右鍵選單
-       裡移動),放開不點(press 已超過 PRESSED_TIME_MS)。拖曳改走「點兩下按住」。 */
+       裡移動),放開不點(press 已超過 PRESSED_TIME_MS)。lite 觸控不拖曳(founder
+       2026-12-05),拖曳只走壓感重壓(FSR,bloc_control)。 */
     if (control_provider.ble_hid_mouse_right_click)
     {
         LOG_I("[drag] trackpad hold %dms -> right click", DIAL_HOLD_TO_START_MS);

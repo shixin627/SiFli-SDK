@@ -1450,10 +1450,21 @@ bool BLE_HID_Mouse_Touch_Release(uint16_t x, uint16_t y)
 
     if (s_touch_state == MOUSE_TOUCH_ARMED)
     {
+#ifdef APP_WATCH_LITE_OS
+        /* lite (computer trackpad): click the moment the finger lifts (founder
+           2026-12-05: "快速點擊一下會有延遲"). No double-tap-and-hold drag here —
+           holding then sliding must only move the cursor; a drag needs the
+           pressure sensor's hard press. Two quick taps are two clicks, which the
+           computer reads as a double-click by itself. */
+        s_touch_state = MOUSE_TOUCH_IDLE;
+        BLE_HID_Mouse_LeftClick();
+        return true;
+#else
         /* Short tap — defer the click; a 2nd press inside the window upgrades to long-press. */
         s_touch_state = MOUSE_TOUCH_PENDING_CLICK;
         pending_click_timer_arm();
         return true;    /* caller must NOT fire its own click — we own it now */
+#endif
     }
 
     /* Moved-too-far cancel, or nothing in progress. */
