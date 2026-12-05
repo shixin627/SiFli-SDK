@@ -12,7 +12,7 @@ inc+= [cwd]
 # PC simulator: drop the full firmware main.c (BLE/BT/BLOC heavy) and
 # log_file_backend.c (POSIX-only), keep main_pc.c stub instead.
 if GetDepend('BSP_USING_PC_SIMULATOR'):
-    SrcRemove(src, ['main.c', 'log_file_backend.c'])
+    SrcRemove(src, ['main.c', 'log_file_backend.c', 'ble_pc_link_svc.c'])
 else:
     SrcRemove(src, ['main_pc.c', 'pc_link_stubs.c'])
 

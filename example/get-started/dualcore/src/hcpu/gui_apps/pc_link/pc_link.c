@@ -4,12 +4,13 @@
  *        multitask gesture and the computer's window list. See pc_link.h.
  */
 #include <rtthread.h>
+#include <rthw.h>
 #include <string.h>
 #include <cJSON.h>
 #include "lvgl.h"
 #include "pc_link.h"
 #include "ble_hid.h"
-#include "communicate_task.h"
+#include "ui_handler.h"
 
 #define DBG_TAG "pc_link"
 #define DBG_LVL DBG_LOG
@@ -47,12 +48,14 @@ static void pc_fake(int argc, char **argv)
 {
     s_sim_pc = argc > 1 && (argv[1][0] == '1' || argv[1][0] == '2');
     rt_kprintf("pc_fake %d\n", s_sim_pc);
-    extern void pc_tasks_sim_inject(const char *json);
     if (s_sim_pc && argv[1][0] == '1')
-        pc_tasks_sim_inject("{\"name\":\"Sim PC\",\"os\":\"win\",\"t\":["
+    {
+        static const char fake[] = "{\"name\":\"Sim PC\",\"os\":\"win\",\"t\":["
                                "[\"README.md - VS Code\",\"Code\"],"
                                "[\"Inbox - Outlook\",\"Outlook\"],"
-                               "[\"Skaiwalk\",\"Chrome\"]]}");
+                               "[\"Skaiwalk\",\"Chrome\"]]}";
+        pc_link_post_tasks_json((const uint8_t *)fake, sizeof(fake) - 1);
+    }
 }
 MSH_CMD_EXPORT(pc_fake, sim: fake a connected computer);
 #endif
@@ -303,7 +306,6 @@ void pc_link_multitask_exit(void)
 
 static pc_task_t s_tasks[PC_TASKS_MAX];
 static int s_task_count;
-static char s_device_id[48];
 static char s_name[32];
 static void (*s_listener)(void);
 
@@ -326,7 +328,7 @@ static void copy_str(char *dst, size_t cap, const cJSON *j)
     dst[cap - 1] = '\0';
 }
 
-void pc_link_set_tasks_json(const char *json)
+static void pc_link_set_tasks_json(const char *json)
 {
     cJSON *root = cJSON_Parse(json);
     cJSON *list = root ? cJSON_GetObjectItem(root, "t") : NULL;
@@ -336,7 +338,6 @@ void pc_link_set_tasks_json(const char *json)
         cJSON_Delete(root);
         return;
     }
-    copy_str(s_device_id, sizeof(s_device_id), cJSON_GetObjectItem(root, "device"));
     copy_str(s_name, sizeof(s_name), cJSON_GetObjectItem(root, "name"));
     {
         cJSON *os = cJSON_GetObjectItem(root, "os");
@@ -362,9 +363,51 @@ void pc_link_set_tasks_json(const char *json)
         s_listener();
 }
 
+/* Single-slot handoff, BLE task → GUI thread: only the newest list matters, so a
+   list that arrives before the GUI took the previous one replaces it. */
+static char *s_tasks_pending;
+
+void pc_link_post_tasks_json(const uint8_t *json, uint16_t len)
+{
+    if (json == NULL || len == 0)
+        return;
+    char *buf = (char *)rt_malloc((rt_size_t)len + 1);
+    if (buf == NULL)
+        return;
+    memcpy(buf, json, len);
+    buf[len] = '\0';
+    rt_base_t level = rt_hw_interrupt_disable();
+    char *old = s_tasks_pending;
+    s_tasks_pending = buf;
+    rt_hw_interrupt_enable(level);
+    if (old != NULL)
+        rt_free(old);
+    lvgl_msg_t msg;
+    msg.type = LVGL_MSG_TYPE_PC_TASKS_RAW;
+    lvgl_send_msg(msg);
+}
+
+void pc_link_apply_pending_tasks(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    char *buf = s_tasks_pending;
+    s_tasks_pending = NULL;
+    rt_hw_interrupt_enable(level);
+    if (buf == NULL)
+        return;
+    pc_link_set_tasks_json(buf);
+    rt_free(buf);
+}
+
+/* The desktop app talks to the watch directly over the PC-link GATT service it
+   subscribed to (main.c, ADR-0022 §5) — no phone in between. Without the app
+   running the request goes nowhere and the page keeps its "open the desktop
+   app" line. */
+extern bool ble_pc_link_send(const char *json);
+
 void pc_link_request_tasks(void)
 {
-    commu_send_pc_tasks_req();
+    ble_pc_link_send("{\"req\":1}");
 }
 
 void pc_link_pick_task(int index)
@@ -373,7 +416,9 @@ void pc_link_pick_task(int index)
         return;
     if (s_mt_open)
         s_mt_picked = true;
-    commu_send_pc_task_pick(s_device_id, index);
+    char json[24];
+    rt_snprintf(json, sizeof(json), "{\"pick\":%d}", index);
+    ble_pc_link_send(json);
 }
 
 /* -------------------------------------------------------------------------- */

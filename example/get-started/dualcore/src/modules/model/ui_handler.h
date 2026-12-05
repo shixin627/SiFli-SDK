@@ -97,7 +97,7 @@ extern "C"
         LVGL_MSG_TYPE_TV_STATE_RAW,
         /* 手機分頁清單(0x2c)下行:同上單槽 raw,GUI 端 phone_tabs_apply_pending()。 */
         LVGL_MSG_TYPE_PHONE_TABS_RAW,
-        /* 電腦多工清單(0x32)下行:同上單槽 raw,GUI 端 pc_tasks_apply_pending()。 */
+        /* 電腦視窗清單(桌面 app 經 PC-link GATT 寫入):單槽 raw,GUI 端 pc_link_apply_pending_tasks()。 */
         LVGL_MSG_TYPE_PC_TASKS_RAW,
         /* 語音 AI logo 結果(0x2b)下行:同上單槽 raw,GUI 端 voice_ai_result_apply_pending()。 */
         LVGL_MSG_TYPE_VOICE_AI_RESULT_RAW,

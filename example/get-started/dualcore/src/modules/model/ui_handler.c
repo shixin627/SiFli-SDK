@@ -633,8 +633,8 @@ static void process_lvgl_message(lvgl_msg_t *msg)
 
     case LVGL_MSG_TYPE_PC_TASKS_RAW:
     {
-        extern void pc_tasks_apply_pending(void);
-        pc_tasks_apply_pending();
+        extern void pc_link_apply_pending_tasks(void);
+        pc_link_apply_pending_tasks();
         break;
     }
 

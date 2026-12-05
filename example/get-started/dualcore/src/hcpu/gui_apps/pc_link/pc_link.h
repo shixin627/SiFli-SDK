@@ -9,8 +9,9 @@
  *   - pairing a computer (control center button),
  *   - the multitask gesture (Win+Tab / Mission Control) sent when the bottom page
  *     opens and closes,
- *   - the computer's window list (SKAI_LINK 0x32, relayed by the phone from the
- *     desktop agent; HID cannot carry data) and picking one (0x33).
+ *   - the computer's window list and picking one. HID cannot carry data, so the
+ *     desktop app writes the list over the watch's PC-link GATT service on the
+ *     same BLE link (hcpu/main.c, ADR-0022 §5) — no phone in between.
  *
  * UI lives in pc_touchpad.c (watch-face overlay) and pc_tasks_page.c (bottom page).
  */
@@ -77,12 +78,15 @@ const pc_task_t *pc_link_task(int index);
 /** Computer name as the desktop reported it ("" when unknown). */
 const char *pc_link_name(void);
 pc_os_t pc_link_os(void);
-/** Ask the phone/desktop for a fresh list (0x34). */
+/** Ask the desktop app for a fresh list ({"req":1}). */
 void pc_link_request_tasks(void);
-/** User tapped row `index` (0x33). */
+/** User tapped row `index` ({"pick":i}): the desktop focuses that window. */
 void pc_link_pick_task(int index);
-/** GUI thread: called by pc_tasks_apply_pending() with the raw 0x32 JSON. */
-void pc_link_set_tasks_json(const char *json);
+/** Any thread: the desktop app's raw list JSON {"name","os","t":[[title,app]]}.
+    Copied and handed to the GUI thread (LVGL_MSG_TYPE_PC_TASKS_RAW). */
+void pc_link_post_tasks_json(const uint8_t *json, uint16_t len);
+/** GUI thread (ui_handler): parse the newest posted list and notify the listener. */
+void pc_link_apply_pending_tasks(void);
 /** One listener (the bottom page) redrawn whenever the list changes. */
 void pc_link_set_tasks_listener(void (*cb)(void));
 

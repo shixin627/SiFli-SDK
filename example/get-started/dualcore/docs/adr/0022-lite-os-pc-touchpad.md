@@ -109,16 +109,30 @@ HOME tile 的 dir 收成 TOP|BOTTOM。進入下方頁時,電腦打開 multitask 
 - `ble_hid` 的 CCCD 旗標原本是全域的。改成 per-connection 訂閱 mask,只有最後一條訂閱連線
   斷掉時才清旗標。手機斷線不會再把電腦的 HID 一起清掉。
 
-### 5. 電腦視窗列表走手機中繼(HID 帶不了資料)
+### 5. 電腦視窗列表:桌面 app 經 BLE 直連手錶(HID 帶不了資料)
 
-| Key | 方向 | Payload |
-|---|---|---|
-| 0x32 `KEY_PC_TASKS` | phone→watch | `{"device","name","os":"win\|mac","t":[[title,app],...]}`(最多 16 筆) |
-| 0x33 `KEY_PC_TASK_PICK` | watch→phone | `{"device","i"}` |
-| 0x34 `KEY_PC_TASKS_REQ` | watch→phone | `{}` |
+手錶本來就以 BLE HID 連著電腦,所以 Skaiwalk 桌面 app 在**同一條連線**上開手錶的
+PC-link GATT 服務(`hcpu/ble_pc_link_svc.c`,只負責傳輸;清單狀態在 `pc_link.c`),不經手機、不經雲端 relay(founder 2026-12-06:「不需透過
+relay」;第一版走手機中繼,實測挑錯電腦、relay primary 被別台搶走就整段斷)。
 
-列表的資料來源是桌面 agent,由手機轉送。這一段**還沒做**:要改 SkaiLink 的
-`communicate_protocol.dart` 和桌面端。
+| 特徵 | UUID(Windows/Android 寫法) | 方向 | 內容 |
+|---|---|---|---|
+| 服務 | `00004350-0000-1000-454c-42494c464953` | | |
+| write | `00004350-0000-1100-…` | 桌面→手錶 | `{"name","os":"win","t":[[title,app],…]}`,分段:第 1 byte = flags(bit0 首段、bit1 末段),其後 UTF-8;上限 4 KB |
+| notify | `00004350-0000-1200-…` | 手錶→桌面 | `{"req":1}` = 進視窗頁要清單;`{"pick":<列>}` = 點了那列 |
+
+- 另開服務而不共用手機的 SkaiLink 服務:訂閱那個服務會把「手機已連線」設起來,電腦不能碰。
+- 服務要求加密連線(`SVC_AUTH UNAUTH`);電腦為了 HID 本來就配對過。
+- 桌面端(SkaiLink `windows-native` `WatchPcLink`):每 5 秒找「已配對且連著、有這個服務」的
+  裝置並訂閱 notify;`req` → `PcWindowList`(啟動器切換器同一套 EnumWindows,Z-order,
+  最多 16 列,標題依韌體緩衝在字元邊界截斷);`pick` → 把該視窗帶到前景(最小化先還原)
+  再回一份新清單。列號 ↔ 視窗由桌面記住最後送出的那份。
+- 收到的 JSON 走 `pc_link_post_tasks_json()`(單槽,只留最新一份)→ GUI thread
+  `pc_link_apply_pending_tasks()` 解析並重畫視窗頁。
+- Windows 會快取已配對裝置的 GATT 表、不會自己重讀:手錶刷入這個服務後桌面 app 看不到它
+  (uncached 查詢回 0x80070016)。所以每條加密連線都送一次只涵蓋本服務範圍的 Service
+  Changed indication,讓電腦重讀這幾個 attribute;手機用不到這段,不受影響。
+- 原本的手機 key 0x32/0x33/0x34 保留不用(enum 值留著不重用)。
 
 ### 5a. 大版本號 0 = lite(founder 2026-12-05)
 
