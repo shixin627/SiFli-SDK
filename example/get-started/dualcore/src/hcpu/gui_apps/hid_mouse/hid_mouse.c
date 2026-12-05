@@ -3741,6 +3741,23 @@ static void handle_pressing_event(lv_indev_t *indev,
             }
             else if (dx_from_start > 0)
             {
+#ifdef APP_WATCH_LITE_OS
+                /* lite(電腦觸控板):從**左緣**(左弧滾輪區)起手往右滑 = 返回
+                   (founder 2026-12-05)。只認左弧起手,中央往右照舊是移游標 ——
+                   2026-07-02 停用的主因是中央誤觸攔游標。跟手出 back hint,
+                   放開過 BACK_HINT_LIMIT 送 HID consumer Back(handle_released_event)。 */
+                if (is_point_in_left_arc(&start_point))
+                {
+                    BLE_HID_Mouse_Touch_Move((uint16_t)(start_point.x + 100),
+                                             (uint16_t)start_point.y);
+                    animate_scroll_ui_to(false);
+                    back_pending_active = true;
+                    back_hint_drag_offset = 0;
+                    scrolling = true; /* 放開不點 */
+                    LOG_D("left edge swipe right -> back pending");
+                    return;
+                }
+#endif
                 /* 向右 → back(上一頁)手勢已停用(2026-07-02 使用者要求:
                    誤觸+攔截游標)。不進 back-hint、不消費手勢 — UI 淡回後
                    fall through 讓底下拖曳邏輯接手送 mouse_move。要復原改回

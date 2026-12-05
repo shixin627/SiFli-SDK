@@ -48,6 +48,9 @@ HOME tile 的 dir 收成 TOP|BOTTOM。進入下方頁時,電腦打開 multitask 
   double-tap-hold 拖曳(左鍵按住),第一下延遲的單擊被取消 → 主機只收到一次 click。
   現在第二下若 300 ms 內放開且沒移動,放開時補一顆 click = 主機看到兩次 click(雙擊);
   按住或移動照舊是拖曳。
+- 從**左緣**(左弧滾輪區)起手往右滑 = 返回(lite;founder 2026-12-05):重新啟用 2026-07-02
+  停掉的 back-hint 流程,但只認左弧起手(當年停用是因為中央往右也會進、攔游標)。跟手出
+  「‹」hint,放開過 80 px 送 HID consumer AC Back(Windows 瀏覽器 / 檔案總管上一頁)。
 - **體感(飛鼠)要 `_at_home == false` 才跑**:`bloc_motion_tracking` 在 `is_at_home()` 就
   early return,丟掉每一幀 IMU。完整版進滑鼠模式時 tileview settle 會重算 `_at_home`;lite 的
   觸控板直接蓋在錶盤上、錶盤 1 s tick 也停了,`_at_home` 會一直是 1 → 按住傾斜移游標、
