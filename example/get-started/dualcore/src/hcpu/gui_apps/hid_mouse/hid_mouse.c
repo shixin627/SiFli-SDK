@@ -4494,6 +4494,16 @@ static void plain_event_cb(lv_event_t *e)
             lv_indev_get_point(indev, &rp);
             s_hw_hold_armed = false;
             BLE_HID_Mouse_Touch_Release((uint16_t)rp.x, (uint16_t)rp.y);
+#ifdef APP_WATCH_LITE_OS
+            /* lite(電腦觸控板):長按不拖就放開 = 右鍵(founder 2026-12-05)。
+               arm 後手指滑 = 觸控拖曳、手腕動 = 體感拖曳,都在上面先走掉,不會到這。 */
+            if (control_provider.ble_hid_mouse_right_click)
+            {
+                LOG_I("[drag] hold released without drag -> right click");
+                control_provider.ble_hid_mouse_right_click();
+                motor_pattern_tap();
+            }
+#endif
             user_touching = false;
             break;
         }

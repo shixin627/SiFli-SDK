@@ -34,6 +34,11 @@ extern const void *clock_main_blur_img_src(void);
 extern void clock_main_status_bar_to_front(void);
 extern void clock_main_mouse_mode_enter(void);
 extern void clock_main_face_swipe_catcher_foreground(void);
+/* app_mainmenu.c: recompute _at_home. The face's 1 s tick that normally polls it
+   is paused under the mouse layer, so without this _at_home stays true and
+   bloc_motion_tracking drops every IMU frame at its is_at_home() early return —
+   no air mouse at all (hold-and-tilt cursor, wrist drag, top-edge air mouse). */
+extern void check_is_at_home(void);
 
 static lv_timer_t *s_timer = NULL;
 static bool s_mouse_on; /* we put the watch in mouse mode */
@@ -144,6 +149,7 @@ static void mouse_enter(void)
     clock_main_mouse_mode_enter();
     pc_link_select_hid_target();
     s_mouse_on = true;
+    check_is_at_home(); /* -> false: air mouse pipeline runs */
     LOG_I("touchpad up");
 }
 
@@ -157,6 +163,7 @@ static void mouse_exit(void)
     if (lv_top_panel_mouse_mode())
         lv_top_panel_mouse_exit();
     clock_main_face_swipe_catcher_foreground();
+    check_is_at_home();
     LOG_I("touchpad down");
 }
 
@@ -173,6 +180,7 @@ static void timer_cb(lv_timer_t *t)
             s_mouse_on = false; /* left by some other path */
             pc_tasks_overlay_close(false);
             hid_mouse_lite_appsw_cancel();
+            check_is_at_home();
         }
         else if (!pc_link_connected() ||
                  lv_disp_get_inactive_time(NULL) >= PC_TOUCHPAD_IDLE_MS)

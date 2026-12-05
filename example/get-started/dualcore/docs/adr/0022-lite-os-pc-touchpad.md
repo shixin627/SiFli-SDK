@@ -41,6 +41,13 @@ HOME tile 的 dir 收成 TOP|BOTTOM。進入下方頁時,電腦打開 multitask 
   (`hid_mouse_lite_summon_press()`,300 ms 內有效)在觸控板只移游標 —— 不點、不 arm 長按
   拖曳、不進滾輪環,免得叫觸控板順手點到電腦。代價:連著電腦時錶盤中央的上下滑不再拉頁
   (通知 / 視窗列表走邊緣熱區、觸控板底部 bar)。
+- 長按觸控板(0.7 s arm)不拖就放開 = **右鍵**(lite;完整版是「無事」)。arm 後手指滑 =
+  觸控 1:1 拖曳、手腕動 = 體感拖曳,照舊。
+- **體感(飛鼠)要 `_at_home == false` 才跑**:`bloc_motion_tracking` 在 `is_at_home()` 就
+  early return,丟掉每一幀 IMU。完整版進滑鼠模式時 tileview settle 會重算 `_at_home`;lite 的
+  觸控板直接蓋在錶盤上、錶盤 1 s tick 也停了,`_at_home` 會一直是 1 → 按住傾斜移游標、
+  長按後手腕拖曳、頂部按住飛鼠全部失效(2026-12-05 查出)。`pc_touchpad.c` 進 / 出滑鼠模式時
+  主動 `check_is_at_home()`。翻 0 的副作用只有關錶盤左緣 reveal(lite 本來就沒用到)。
 - 底部 bar(lite,`lite_appsw_cb`,先過 slop 的方向贏):
   - **左右拖 = 電腦 app 切換器**:按住 Alt(Mac: Cmd)+ Tab,每 50 px 一格(往左 Shift+Tab),
     放開 = 放掉修飾鍵切過去。bar 即時顯示選中的 app(電腦視窗清單有就用名稱,否則「App n」);
