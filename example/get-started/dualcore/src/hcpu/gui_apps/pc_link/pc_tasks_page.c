@@ -238,13 +238,6 @@ static void page_refresh(void)
     list_curve(s_list);
 }
 
-static void tasks_changed_cb(void)
-{
-    /* At most PC_TASKS_MAX rows: cheap enough to keep built, so the page is
-       already populated while it is being dragged in. */
-    page_refresh();
-}
-
 /* -------------------------------------------------------------------------- */
 /* over the trackpad                                                          */
 /* -------------------------------------------------------------------------- */
@@ -491,7 +484,9 @@ lv_obj_t *pc_tasks_page_create(lv_obj_t *tile)
     s_home_parent = tile;
     s_ovl = s_ovl_open = false;
 
-    pc_link_set_tasks_listener(tasks_changed_cb);
+    /* At most PC_TASKS_MAX rows: cheap enough to rebuild on every new list, so
+       the page is already populated while it is being dragged in. */
+    pc_link_set_tasks_listener(page_refresh);
     s_active = false;
     page_refresh();
     return s_page;

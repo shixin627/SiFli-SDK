@@ -153,6 +153,8 @@ static void mouse_enter(void)
     LOG_I("touchpad up");
 }
 
+/* Also tidies up after the mouse layer was left by some other path (the top
+   panel closed it): then only our own state is left to undo. */
 static void mouse_exit(void)
 {
     if (!s_mouse_on)
@@ -161,8 +163,10 @@ static void mouse_exit(void)
     pc_tasks_overlay_close(false);
     hid_mouse_lite_appsw_cancel(); /* never leave Alt/Cmd held on the computer */
     if (lv_top_panel_mouse_mode())
+    {
         lv_top_panel_mouse_exit();
-    clock_main_face_swipe_catcher_foreground();
+        clock_main_face_swipe_catcher_foreground();
+    }
     check_is_at_home();
     LOG_I("touchpad down");
 }
@@ -175,15 +179,8 @@ static void timer_cb(lv_timer_t *t)
 
     if (s_mouse_on)
     {
-        if (!lv_top_panel_mouse_mode())
-        {
-            s_mouse_on = false; /* left by some other path */
-            pc_tasks_overlay_close(false);
-            hid_mouse_lite_appsw_cancel();
-            check_is_at_home();
-        }
-        else if (!pc_link_connected() ||
-                 lv_disp_get_inactive_time(NULL) >= PC_TOUCHPAD_IDLE_MS)
+        if (!lv_top_panel_mouse_mode() || !pc_link_connected() ||
+            lv_disp_get_inactive_time(NULL) >= PC_TOUCHPAD_IDLE_MS)
         {
             mouse_exit();
         }
