@@ -1393,9 +1393,19 @@ static void face_swipe_catcher_cb(lv_event_t *e)
         s_face_swipe_locked = false;
         s_face_swipe_route = 0;
         face_shake_disarm(); /* 上一次按壓的殘留(RELEASED 沒送到等)先清乾淨 */
+#ifdef APP_WATCH_LITE_OS
+        /* lite OS:手指一碰錶盤就浮出觸控板(不等放開)。真機的「碰一下」常停留超過
+           長按門檻,若等 RELEASED 才叫,會被長按路徑吃掉 → 觸控板永遠不出來。
+           這一下本身不點擊電腦;垂直拉頁時在 route 3 鎖定處收回。 */
+        pc_touchpad_show();
+#endif
     }
     else if (code == LV_EVENT_LONG_PRESSED)
     {
+#ifdef APP_WATCH_LITE_OS
+        /* lite 沒有滑鼠 app(觸控板取代它),長按+搖晃不 arm。 */
+        return;
+#endif
         /* 按住不動到長按 = 意圖不是滑動 → 開始聽「水平左右搖兩下」。
            已經在滑(route 鎖定)就不 arm。 */
         if (!s_face_swipe_locked && !s_face_shake_armed)
@@ -1451,6 +1461,9 @@ static void face_swipe_catcher_cb(lv_event_t *e)
             extern void clock_main_notify_follow_begin(void);
             s_face_swipe_locked = true;
             s_face_swipe_route = 3;
+#ifdef APP_WATCH_LITE_OS
+            pc_touchpad_hide(); /* 是在拉頁面,不是要觸控板 */
+#endif
             clock_main_notify_follow_begin();
         }
         if (s_face_swipe_locked)
@@ -1508,10 +1521,9 @@ static void face_swipe_catcher_cb(lv_event_t *e)
             pc_touchpad_touch_end(pt.x, pt.y);
         }
 #ifdef APP_WATCH_LITE_OS
-        else if (!s_face_swipe_locked && code == LV_EVENT_RELEASED &&
-                 !s_face_shake_armed)
+        else if (!s_face_swipe_locked)
         {
-            /* 點一下錶盤 = 叫出觸控板(這一下本身不點擊電腦)。 */
+            /* 按下時已浮出;放開再叫一次 = 閒置倒數從放開才起算(按很久不會被收掉)。 */
             pc_touchpad_show();
         }
 #endif
