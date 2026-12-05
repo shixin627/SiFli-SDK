@@ -380,6 +380,38 @@ static void write_battery_soc(share_prefs_t *pref)
   share_prefs_set_int(pref, "bat_soc", (int32_t)s_battery_soc_persisted);
 }
 
+/* 訂閱制 AI 平台(KEY_AI_PROVIDERS 0x31):手機 app 綁定了哪些平台。手錶的 app 清單只畫
+   綁定過的那幾顆圖示,所以要撐過斷線/重開機 —— 手機每次連上會再補推一次,這裡只是那之前的
+   最後已知值。bit 定義見 watch_global_data.h 的 WATCH_AI_PROVIDER_*。 */
+static uint8_t s_ai_providers = 0;
+
+uint8_t watch_ai_providers_get(void) { return s_ai_providers; }
+
+void watch_ai_providers_set(uint8_t mask)
+{
+  mask &= WATCH_AI_PROVIDER_ALL;
+  if (mask == s_ai_providers)
+  {
+    return;
+  }
+  s_ai_providers = mask;
+  /* 呼叫端是 BLE parse thread(KE_EVT2 小堆疊),FlashDB 只能在 storage worker 上開。 */
+  store_watch_prefs_async(WATCH_PREFS_KEY_AI_PROVIDERS);
+}
+
+static void read_ai_providers(share_prefs_t *pref)
+{
+  int32_t mask = share_prefs_get_int(pref, "ai_prov", 0);
+  s_ai_providers = (mask > 0) ? (uint8_t)(mask & WATCH_AI_PROVIDER_ALL) : 0;
+  LOG_D("Loaded ai providers: 0x%02x", (unsigned)s_ai_providers);
+}
+
+static void write_ai_providers(share_prefs_t *pref)
+{
+  LOG_D("prefs write ai_prov=0x%02x", (unsigned)s_ai_providers);
+  share_prefs_set_int(pref, "ai_prov", (int32_t)s_ai_providers);
+}
+
 static void read_pedo_data(share_prefs_t *pref)
 {
   share_prefs_get_block(pref, "pedo_data", (void *)&SkaiWatchSys.gPedoData, sizeof(T_PEDO_DATA));
@@ -700,6 +732,7 @@ void watch_config_struct_flash_read(void)
   WatchPrefs.read_alarms(pref);
   WatchPrefs.read_dismissed_notifications(pref);
   WatchPrefs.read_battery_soc(pref);
+  read_ai_providers(pref);
   close_watch_prefs(pref);
 
   /* Restore HW alarms in alarm_manager_service from the freshly-loaded
@@ -823,6 +856,9 @@ void store_watch_prefs(watch_prefs_key key)
     break;
   case WATCH_PREFS_KEY_BATTERY_SOC:
     WatchPrefs.write_battery_soc(pref);
+    break;
+  case WATCH_PREFS_KEY_AI_PROVIDERS:
+    write_ai_providers(pref);
     break;
   default:
     break;

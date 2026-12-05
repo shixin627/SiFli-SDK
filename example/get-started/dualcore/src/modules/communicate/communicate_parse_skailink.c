@@ -728,6 +728,45 @@ void phone_tabs_apply_pending(void)
     rt_free(buf);
 }
 
+/* phone→watch (DOWNLINK) KEY_AI_PROVIDERS 0x31 {"p":["chatgpt","claude","gemini"]} —
+   手機 app 目前綁定的訂閱制 AI 平台。手錶 app 清單只畫這幾顆(下次進控制頁懶建時生效)。
+   解析失敗/形狀不對 = 整包丟掉、維持現值;不認得的名字略過(前向相容,新平台不會讓舊錶清空)。 */
+static void handle_ai_providers(const uint8_t *pValue, uint16_t length)
+{
+    if (pValue == NULL || length == 0 || length > 256)
+    {
+        LOG_W("skailink aiProviders: bad length %u", (unsigned)length);
+        return;
+    }
+    char json[257];
+    memcpy(json, pValue, length);
+    json[length] = '\0';
+    cJSON *root = cJSON_Parse(json);
+    cJSON *list = cJSON_GetObjectItem(root, "p");
+    if (!cJSON_IsObject(root) || !cJSON_IsArray(list))
+    {
+        LOG_W("skailink aiProviders: bad payload");
+        cJSON_Delete(root);
+        return;
+    }
+    uint8_t mask = 0;
+    cJSON *it = NULL;
+    cJSON_ArrayForEach(it, list)
+    {
+        if (!cJSON_IsString(it))
+            continue;
+        if (strcmp(it->valuestring, "chatgpt") == 0)
+            mask |= WATCH_AI_PROVIDER_CHATGPT;
+        else if (strcmp(it->valuestring, "claude") == 0)
+            mask |= WATCH_AI_PROVIDER_CLAUDE;
+        else if (strcmp(it->valuestring, "gemini") == 0)
+            mask |= WATCH_AI_PROVIDER_GEMINI;
+    }
+    cJSON_Delete(root);
+    LOG_I("skailink aiProviders: mask=0x%02x", (unsigned)mask);
+    watch_ai_providers_set(mask);
+}
+
 void resolve_skailink_command(uint8_t key, uint8_t *pValue, uint16_t length)
 {
     switch ((SKAI_LINK_KEY)key)
@@ -854,6 +893,9 @@ void resolve_skailink_command(uint8_t key, uint8_t *pValue, uint16_t length)
     case KEY_GESTURE_CLICK:
         /* phone→watch (DOWNLINK): {"on","ok"} 手機武裝手勢點擊模式的回執。 */
         handle_gesture_click_ack(pValue, length);
+        break;
+    case KEY_AI_PROVIDERS:
+        handle_ai_providers(pValue, length);
         break;
     case KEY_PHONE_TABS:
         /* phone→watch (DOWNLINK): 手機前台的分頁清單,滑鼠模式左右切換跟著它走。 */

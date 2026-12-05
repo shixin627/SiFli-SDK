@@ -14,6 +14,7 @@
 #include "bsp_board.h"   /* kReleaseMode */
 #include "ui_img_helper.h"
 #include "arc_scroll.h"
+#include "app_ai_chat.h"
 #include <string.h>
 
 #define DBG_TAG "app_list.layout"
@@ -188,6 +189,14 @@ static const char *get_app_list_icon(uint16_t app_id)
     }
 }
 
+/* 訂閱制 AI 平台圖示:user_data = provider index(不是 app id 字串),開的是聊天室 app。 */
+static void app_list_ai_click_cb(lv_event_t *evt)
+{
+    uint8_t provider = (uint8_t)(uintptr_t)evt->user_data;
+    LOG_I("App list click: ai provider %u", (unsigned)provider);
+    ai_chat_open(provider); /* 內部已帶 animate_to_home_from_instruction_list */
+}
+
 static void app_list_item_click_cb(lv_event_t *evt)
 {
     const char *app_id_str = (const char *)evt->user_data;
@@ -202,7 +211,10 @@ static void app_list_item_click_cb(lv_event_t *evt)
    (外層是複合頁,弧捲的 slot 對位在這裡沒有意義,先用觸控捲動)。 */
 lv_obj_t *lv_app_list_layout_create_embedded(lv_obj_t *parent, lv_coord_t y_top)
 {
-    uint8_t count = APP_LIST_COUNT;
+    /* 手機 app 綁定過的 AI 平台接在固定 app 後面;網格每次進控制頁都重建,綁定變化下次進來就生效。 */
+    uint8_t ai_ids[AI_CHAT_PROVIDER_COUNT];
+    uint8_t ai_count = (uint8_t)ai_chat_bound_providers(ai_ids, AI_CHAT_PROVIDER_COUNT);
+    uint8_t count = APP_LIST_COUNT + ai_count;
     uint8_t rows = (count + APP_LIST_COLS - 1) / APP_LIST_COLS;
 
     lv_obj_t *container = lv_obj_create(parent);
@@ -223,14 +235,24 @@ lv_obj_t *lv_app_list_layout_create_embedded(lv_obj_t *parent, lv_coord_t y_top)
         lv_obj_set_pos(cell, APP_LIST_PAD_H + col * APP_LIST_CELL_W,
                        row * APP_LIST_CELL_H);
 
+        lv_obj_add_flag(cell, LV_OBJ_FLAG_CLICKABLE);
+        /* 垂直軸交還外層,拖曳從 cell 上開始也能捲動整頁。 */
+        lv_obj_add_flag(cell, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+
+        if (i >= APP_LIST_COUNT)
+        {
+            uint8_t provider = ai_ids[i - APP_LIST_COUNT];
+            /* 直徑對齊其他圖示:80px 原圖 × zoom 330/256 ≈ 103px。 */
+            ai_chat_create_icon(cell, provider, 100);
+            lv_obj_add_event_cb(cell, app_list_ai_click_cb, LV_EVENT_CLICKED,
+                                (void *)(uintptr_t)provider);
+            continue;
+        }
+
         lv_obj_t *icon = lv_img_create(cell);
         lv_img_set_src(icon, get_app_list_icon(APP_LIST_ITEMS[i]));
         lv_img_set_zoom(icon, 330);
         lv_obj_center(icon);
-
-        lv_obj_add_flag(cell, LV_OBJ_FLAG_CLICKABLE);
-        /* 垂直軸交還外層,拖曳從 cell 上開始也能捲動整頁。 */
-        lv_obj_add_flag(cell, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
         lv_obj_add_event_cb(cell, app_list_item_click_cb, LV_EVENT_CLICKED,
                             (void *)get_app_id_str(APP_LIST_ITEMS[i]));
     }

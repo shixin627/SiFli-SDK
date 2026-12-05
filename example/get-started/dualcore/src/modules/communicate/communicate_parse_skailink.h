@@ -336,6 +336,20 @@ extern "C"
         /* Capability bit 1
            opts into notification reply requests/results; old peers ignore it. */
         KEY_NOTIFICATION_REPLY = 0x30,
+        /* ── 訂閱制 AI 平台 app(founder 2026-12-01):手錶上每個「在手機 app 綁定過」的
+           平台各自一顆 app 圖示(ChatGPT / Claude / Gemini),沒綁定就不出現。
+           phone→watch (DOWNLINK) 0x31 {"p":["chatgpt","claude","gemini"]}:目前已綁定的平台
+             (順序不重要,手錶以固定順序畫);[] = 全部解除。綁定/解除當下推,每次 BLE 連上也補推
+             一次 —— 手錶把它存進 prefs,斷線/重開機後圖示照舊。不認得的名字手錶略過(前向相容)。
+           點圖示不新增 key,沿用 @-conversation 房:
+             KEY_CONV_OPEN {"index":0,"title":"<平台名>","id":"ai:<provider>"} → 手機開/續該平台的
+               手錶對話(一個平台一條,手機決定何時開新串);
+             KEY_CONV_SEND / KEY_CONV_CLOSE 不變;KEY_CONV_STATE 的 "sid" = "ai:<provider>"。
+             執行端:chatgpt = 手機自己用 ChatGPT OAuth 跑;claude / gemini = 手機轉給在線桌面,
+             桌面用官方 CLI(Claude Code / Gemini CLI,使用者自己的訂閱登入)跑。
+             桌面不在線/憑證失效 = 手機推一則 assistant 訊息說明原因,手錶照常顯示,不另設錯誤碼。
+           Keep in lockstep with WatchProtocol.kt/.swift SKAILINK_KEY_AI_PROVIDERS. ── */
+        KEY_AI_PROVIDERS = 0x31,
     } SKAI_LINK_KEY;
 
     /* Dispatched from communicate_parse.c for cmd_id == SKAI_LINK_COMMAND_ID.

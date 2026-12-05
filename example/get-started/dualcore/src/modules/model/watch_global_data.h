@@ -649,6 +649,7 @@ __attribute__((packed)) SkaiWatchSysType_t;
         WATCH_PREFS_KEY_GESTURE_THRESHOLD,
         WATCH_PREFS_KEY_DISMISSED_NOTIFICATIONS, /* bloc_notification ring */
         WATCH_PREFS_KEY_BATTERY_SOC, /* last known battery %, see below */
+        WATCH_PREFS_KEY_AI_PROVIDERS, /* bound AI platforms, see watch_ai_providers_get */
         WATCH_PREFS_NUM_KEYS, // This is used to get the number of fields in the
                               // enum
     } watch_prefs_key;
@@ -715,6 +716,15 @@ __attribute__((packed)) SkaiWatchSysType_t;
        "nothing stored", which the gauge treats as no seed at all. */
     extern uint8_t watch_battery_soc_get(void);
     extern void watch_battery_soc_set(uint8_t percent);
+
+    /* 手機 app 綁定的訂閱制 AI 平台(SKAI_LINK KEY_AI_PROVIDERS 0x31)。bit 順序 = 手錶
+       app 清單上的畫圖順序。set 只在值改變時才排一次非同步存檔,可從 BLE parse thread 呼叫。 */
+#define WATCH_AI_PROVIDER_CHATGPT (1u << 0)
+#define WATCH_AI_PROVIDER_CLAUDE  (1u << 1)
+#define WATCH_AI_PROVIDER_GEMINI  (1u << 2)
+#define WATCH_AI_PROVIDER_ALL     (WATCH_AI_PROVIDER_CHATGPT | WATCH_AI_PROVIDER_CLAUDE | WATCH_AI_PROVIDER_GEMINI)
+    extern uint8_t watch_ai_providers_get(void);
+    extern void watch_ai_providers_set(uint8_t mask);
 
     extern SkaiWatchSysType_t SkaiWatchSys;
     extern WatchPrefs_t WatchPrefs;
