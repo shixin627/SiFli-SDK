@@ -50,6 +50,11 @@ bool pc_link_connected(void);
 bool pc_link_select_hid_target(void);
 /** Control center "pair computer": fast connectable advertising as a mouse. */
 void pc_link_pair_start(void);
+/** Stop pairing advertising (back to the normal slow advertising). */
+void pc_link_pair_stop(void);
+/** Pairing in progress (false again once a computer connects or it times out).
+ *  GUI thread. */
+bool pc_link_pairing(void);
 
 /* ---- multitask (bottom page) --------------------------------------------- */
 /** Open the computer's multitask view (Windows Task View / macOS Mission

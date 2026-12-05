@@ -1982,6 +1982,23 @@ void ble_app_pc_pairing_start(void)
     ble_app_advertising_start(true, true);
 }
 
+/* 「停止配對」:收掉快速廣播的 backoff,回到 lite 平常的狀態 —— 手機連著 = 慢速廣播
+   (電腦的重連照樣進得來,只是新電腦不容易搜到);手機也沒連 = 一般重連廣播。 */
+void ble_app_pc_pairing_stop(void)
+{
+    adv_backoff_stop();
+    if (SkaiWatchSys.gap_conn_state == GAP_CONN_STATE_CONNECTED)
+    {
+        s_adv_interval = s_adv_slow;
+        ble_app_advertising_start(false, false);
+    }
+    else
+    {
+        adv_backoff_start();
+        ble_app_advertising_start(false, false);
+    }
+}
+
 uint8_t peer_addr[6];
 void set_main_phonepeer_addr(void)
 {

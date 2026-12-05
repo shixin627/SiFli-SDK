@@ -31,6 +31,7 @@ extern bool ble_app_link_is_up(uint8_t conn_idx);
 extern bool ble_app_link_is_phone(uint8_t conn_idx);
 extern bool ble_app_phone_addr_known(void);
 extern void ble_app_second_link_allow(bool on);
+extern void ble_app_pc_pairing_stop(void);
 extern void ble_app_pc_pairing_start(void);
 #endif
 
@@ -39,14 +40,15 @@ extern void ble_app_pc_pairing_start(void);
 /* -------------------------------------------------------------------------- */
 
 #ifdef BSP_USING_PC_SIMULATOR
-/* Sim: `pc_fake 1` pretends a computer is linked on conn 1 (UI only). */
+/* Sim: `pc_fake 1|2` pretends a computer is linked on conn 1 (UI only).
+   1 = plus three fake windows, 2 = nothing synced, 0 = off. */
 static bool s_sim_pc;
 static void pc_fake(int argc, char **argv)
 {
-    s_sim_pc = argc > 1 && argv[1][0] == '1';
+    s_sim_pc = argc > 1 && (argv[1][0] == '1' || argv[1][0] == '2');
     rt_kprintf("pc_fake %d\n", s_sim_pc);
     extern void pc_tasks_sim_inject(const char *json);
-    if (s_sim_pc)
+    if (s_sim_pc && argv[1][0] == '1')
         pc_tasks_sim_inject("{\"name\":\"Sim PC\",\"os\":\"win\",\"t\":["
                                "[\"README.md - VS Code\",\"Code\"],"
                                "[\"Inbox - Outlook\",\"Outlook\"],"
@@ -115,12 +117,50 @@ bool pc_link_select_hid_target(void)
     return true;
 }
 
+/* Pairing state, GUI thread only. Pairing advertising backs off on its own
+   (fast 10 s, then medium), but the UI toggle should not pretend to pair
+   forever: PC_PAIR_TIMEOUT_MS after a start it is stopped for real. A computer
+   connecting ends it too. */
+#define PC_PAIR_TIMEOUT_MS (3 * 60 * 1000)
+static bool s_pairing;
+static uint32_t s_pair_tick;
+
 void pc_link_pair_start(void)
 {
+    s_pairing = true;
+    s_pair_tick = lv_tick_get();
 #ifndef BSP_USING_PC_SIMULATOR
     LOG_I("pair computer: advertising");
     ble_app_pc_pairing_start();
 #endif
+}
+
+void pc_link_pair_stop(void)
+{
+    if (!s_pairing)
+        return;
+    s_pairing = false;
+#ifndef BSP_USING_PC_SIMULATOR
+    LOG_I("pair computer: stopped");
+    ble_app_pc_pairing_stop();
+#endif
+}
+
+bool pc_link_pairing(void)
+{
+    if (!s_pairing)
+        return false;
+    if (pc_link_connected())
+    {
+        s_pairing = false; /* the connect already put advertising back to normal */
+        return false;
+    }
+    if (lv_tick_elaps(s_pair_tick) >= PC_PAIR_TIMEOUT_MS)
+    {
+        pc_link_pair_stop();
+        return false;
+    }
+    return true;
 }
 
 /* -------------------------------------------------------------------------- */
