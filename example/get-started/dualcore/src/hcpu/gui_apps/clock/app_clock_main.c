@@ -1927,7 +1927,9 @@ lv_obj_t *build_home_view(lv_obj_t *parent)
     top_digital_time_builder(lv_layer_top());
 
     battery_status_indicator_builder(lv_layer_top());
+#ifndef APP_WATCH_LITE_OS /* lite: no wear detection, so no wear dot */
     wear_status_indicator_builder(lv_layer_top());
+#endif
     /* Boot lands on the watch face (HOME) → show the global input bar now; the
        per-page VALUE_CHANGED handler keeps it in sync on later navigation. */
     {

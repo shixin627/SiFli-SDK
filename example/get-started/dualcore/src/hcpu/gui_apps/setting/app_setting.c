@@ -1466,6 +1466,11 @@ void app_setting_init(void *param)
      * ON  (checked): normal contact-based wear detection (default)
      * OFF: force worn unless on charger, so HR/sleep run regardless of the
      *      contact algorithm while per-unit thresholds are diagnosed. */
+#ifdef APP_WATCH_LITE_OS
+    /* Lite OS: wear detection is off for good (bloc_system_perception), so no
+       toggle. The widgets below anchor to the one above instead. */
+    wear_detect_quick_btn = mouse_press_quick_btn;
+#else
     const lv_coord_t wear_detect_btn_w = LV_HOR_RES * 80 / 100;
     wear_detect_quick_btn = lv_obj_create(settings_container);
     lv_obj_set_size(wear_detect_quick_btn, wear_detect_btn_w, 80);
@@ -1503,6 +1508,7 @@ void app_setting_init(void *param)
     }
     lv_obj_add_event_cb(wear_detect_sw, wear_detect_switch_event_callback,
                         LV_EVENT_VALUE_CHANGED, NULL);
+#endif
 
 #if SKAI_HEALTH_DIAG
     /* Continuous HR (diagnostic) wide widget — same shape as Wear Detection. */

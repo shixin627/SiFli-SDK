@@ -112,6 +112,12 @@ HOME tile 的 dir 收成 TOP|BOTTOM。進入下方頁時,電腦打開 multitask 
 列表的資料來源是桌面 agent,由手機轉送。這一段**還沒做**:要改 SkaiLink 的
 `communicate_protocol.dart` 和桌面端。
 
+### 5b. 不做配戴偵測(founder 2026-12-05)
+
+`bloc_system_perception` 每分鐘(開機即一次)送 LCPU `set_wear_detect_enable(false)` = ADR-0015
+的 bypass:一律視為配戴中(充電中除外),不再為判定開 PPG 探測。錶盤上方的配戴紅點不建、
+設定頁「佩戴偵測」開關不建。代價:錶放桌上也算戴著 —— 背景心率 / 睡眠會在桌上照跑。
+
 ### 6. 手勢只留轉手腕 + 返回
 
 - `gesture_recognition_task` 的 thread 在 lite 下不啟動:不載 TFLite tap/release model,
