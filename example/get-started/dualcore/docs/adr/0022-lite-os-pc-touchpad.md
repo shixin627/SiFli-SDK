@@ -43,11 +43,11 @@ HOME tile 的 dir 收成 TOP|BOTTOM。進入下方頁時,電腦打開 multitask 
   (通知 / 視窗列表走邊緣熱區、觸控板底部 bar)。
 - 長按觸控板:按住不動滿 0.7 s **當下**就送右鍵 + 小震,不等放開(lite;founder 2026-12-05)。
   之後這一按手指滑只移游標(在右鍵選單裡移動)、放開不點。代價:lite 沒有「長按後拖曳 /
-  長按後手腕體感拖曳」,拖曳走「點兩下按住」(ble_hid 的 double-tap-hold)。
-- 快速點兩下 = 雙擊(`ble_hid.c`,兩版共用):第二下落在 300 ms 視窗內原本直接進
-  double-tap-hold 拖曳(左鍵按住),第一下延遲的單擊被取消 → 主機只收到一次 click。
-  現在第二下若 300 ms 內放開且沒移動,放開時補一顆 click = 主機看到兩次 click(雙擊);
-  按住或移動照舊是拖曳。
+  長按後手腕體感拖曳」。
+- 點一下 = 放開**當下**就送左鍵(lite,`ble_hid.c` `BLE_HID_Mouse_Touch_Release`;founder
+  2026-12-05「快速點擊一下會有延遲」)。完整版要等 300 ms 看有沒有第二下(double-tap-hold
+  拖曳),那段等待就是延遲。lite 不做觸控拖曳:點兩下 = 兩顆 click,電腦自己判成雙擊;
+  按住後滑動只移游標。拖曳只走壓感重壓(FSR,`bloc_control.c`,有裝才有)。
 - 從**左緣**(左弧滾輪區)起手往右滑 = 返回(lite;founder 2026-12-05):重新啟用 2026-07-02
   停掉的 back-hint 流程,但只認左弧起手(當年停用是因為中央往右也會進、攔游標)。跟手出
   「‹」hint,放開過 80 px 送 HID consumer AC Back(Windows 瀏覽器 / 檔案總管上一頁)。
@@ -74,6 +74,14 @@ HOME tile 的 dir 收成 TOP|BOTTOM。進入下方頁時,電腦打開 multitask 
   直接進通知頁(settle 離開錶盤格時收掉滑鼠模式)。lite 的 (1,2) 是電腦視窗列表,
   不能當完整版那種「跟手拉回錶盤」的底,所以 `panel_reveal_cb` 在 lite 改成 async 退出。
 - 沒連電腦:只浮出 3 秒的「電腦未連線 / 控制中心 > 配對電腦」提示(毛玻璃底)。
+- 錶盤下方 (1,2) 電腦視窗頁(`pc_tasks_page.c`,founder 2026-12-05):
+  - 沒連電腦 = 一顆白底黑字膠囊「配對電腦」:點一下開始配對廣播(`pc_link_pair_start` →
+    FAST 廣播 + backoff),膠囊變「停止配對」、下方一行灰字教使用者去電腦藍牙新增;再點一下
+    `pc_link_pair_stop` → `ble_app_pc_pairing_stop`(連著手機回 SLOW,否則回一般 backoff)。
+    電腦連上或 3 分鐘逾時自動結束(1 s lv_timer 查 `pc_link_pairing()`)。控制中心的
+    「配對電腦」走同一個 `pc_link_pair_start`。
+  - 有連、清單空 = 只一行「請在電腦開啟 Skaiwalk 桌面 app」(原本另有「No windows synced
+    yet」標題疊在上面,拿掉)。
   這張浮層**不能用物件級 `lv_obj_set_style_opa()`**:LVGL 8.3 會走 simple layer 中介圖層,
   這塊硬體不支援,第一次在真機上畫出來就當機(2026-12-05);改逐項 bg/img/text opa。
 - 長按:lite 不 arm「長按 + 搖晃開滑鼠 app」,否則放開被擋、觸控板叫不出來(2026-12-05 真機)。
@@ -111,6 +119,15 @@ HOME tile 的 dir 收成 TOP|BOTTOM。進入下方頁時,電腦打開 multitask 
 
 列表的資料來源是桌面 agent,由手機轉送。這一段**還沒做**:要改 SkaiLink 的
 `communicate_protocol.dart` 和桌面端。
+
+### 5a. 大版本號 0 = lite(founder 2026-12-05)
+
+`watch_global_data.h`:`APP_WATCH_LITE_OS` 時 `VERSION_MAJOR 0`,完整版 1。`update_info.py`
+依 `build_sf32lb56-watch_hcpu/rtconfig.h` 選對的那一個寫進 info.json。OTA 不跨大版本:SkaiLink
+(Android `FirmwareUpdateService.checkForUpdate`、iOS `WatchOtaUpdateChecker.checkOutcome`)
+在頂層 `skaiwatch/29/info.json` 的大版本跟錶不同時,改列版本資料夾、只挑同大版本最新的一個;
+沒有就不提示。所以 lite 錶不會被推完整版、完整版也不會被推 lite;lite 版只放
+`skaiwatch/29/0.x.y/`,**不要動頂層 info.json**。開發者卡片(Firmware Versions)仍可手動刷任何版本。
 
 ### 5b. 不做配戴偵測(founder 2026-12-05)
 

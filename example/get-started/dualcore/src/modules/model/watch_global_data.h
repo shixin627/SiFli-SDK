@@ -10,8 +10,15 @@ extern "C"
 #include "share_prefs.h"
 #include "watch_sys_service.h"
 #include "bsp_board.h"
+#include <rtconfig.h> /* APP_WATCH_LITE_OS picks VERSION_MAJOR */
 
+#ifdef APP_WATCH_LITE_OS
+/* lite OS 大版本號 = 0,一眼分得出 lite 與完整版(founder 2026-12-05)。
+ * project/hcpu/update_info.py 依 build 的 rtconfig.h 選這兩行之一。 */
+#define VERSION_MAJOR 0
+#else
 #define VERSION_MAJOR 1
+#endif
 #define VERSION_MINOR 1
 #define VERSION_REVISION 179
 #define VERSION_DEV 1
