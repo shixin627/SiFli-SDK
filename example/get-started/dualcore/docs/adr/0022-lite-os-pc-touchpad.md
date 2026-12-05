@@ -52,8 +52,15 @@ HOME tile 的 dir 收成 TOP|BOTTOM。進入下方頁時,電腦打開 multitask 
 - `ble_app_second_link_allow(true)` 後,連線改用 per-link mask(最多 2 條)。
   只要有空的 slot,手機連著時也會繼續用 2 s 慢速廣播,讓電腦連得進來。
   沒開這個開關時,完全走原本的單連線路徑。
-- **電腦的判定方式** = 連線是 up、有訂閱 HID CCCD、而且不是 `phone_device_idx` 的那條。
-  只看「另一條連線」不夠:手機在 login 前,它的連線會被誤認成電腦。
+- **電腦的判定方式** = 連線是 up、不是 `phone_device_idx`,且(本次開機寫過 HID CCCD,**或**
+  手機位址已知且這條的對方位址不是手機)。只看「另一條連線」不夠:手機在 login 前,
+  它的連線會被誤認成電腦,所以手機位址未知時仍要求 CCCD。
+- **CCCD 不會重寫**(2026-12-05 真機):已綁定的 Windows 在手錶重開後重連時**不會**再寫 HID
+  CCCD(規格上是 server 要記住,我們只放 RAM)→ 電腦連著卻判成「未連線」、報告也全被
+  `is_mouse_config_on` 擋掉。選電腦當 HID 目標時 `ble_hid_assume_subscribed()` 補回。
+- **手機那條** = 送 login/bond 進來的連線(`ble_app_set_cbk` 記下的 `s_custom_rx_conn`),
+  不再取 `env->conn_idx`(最後連上的那條):刷機重開後手機與電腦同時重連,電腦晚一步連上
+  時舊寫法會把電腦當手機。
 - `ble_hid` 的 CCCD 旗標原本是全域的。改成 per-connection 訂閱 mask,只有最後一條訂閱連線
   斷掉時才清旗標。手機斷線不會再把電腦的 HID 一起清掉。
 

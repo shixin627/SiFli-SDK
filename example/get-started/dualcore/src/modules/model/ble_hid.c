@@ -1046,6 +1046,28 @@ uint8_t ble_hid_subscriber_mask(void)
     return s_hid_sub_mask;
 }
 
+/* A bonded HID host (Windows) does NOT rewrite its CCCDs when it reconnects —
+   per the spec the server is expected to remember them across the bond, and we
+   keep them only in RAM. After a watch reboot the computer is therefore linked,
+   bonded and listening, but nothing here says so and every report is dropped.
+   Callers that have identified a bonded computer link use this to restore it. */
+void ble_hid_assume_subscribed(uint8_t conn_idx)
+{
+    if (!g_hid_data || conn_idx >= 8 || (s_hid_sub_mask & (1u << conn_idx)))
+        return;
+    s_hid_sub_mask |= (uint8_t)(1u << conn_idx);
+#ifdef HID_CONSUMER
+    g_hid_data->is_consumer_config_on = 1;
+#endif
+#ifdef HID_MOUSE
+    g_hid_data->is_mouse_config_on = 1;
+#endif
+#ifdef HID_KEYBOARD
+    g_hid_data->is_keyboard_config_on = 1;
+#endif
+    LOG_I("HID: conn %d assumed subscribed (bonded host, no CCCD rewrite)", conn_idx);
+}
+
 /**********************HID Input Functions - Mouse
  * ****************************************************/
 

@@ -414,12 +414,16 @@ static uint8_t *ble_app_get_cbk(uint8_t conn_idx, uint8_t idx, uint16_t *len)
     return 0;
 }
 
+/* 最後一次寫 SkaiLink 自家服務的連線(= 手機;電腦不寫這個服務)。 */
+static volatile uint8_t s_custom_rx_conn = 0xFF;
+
 static uint8_t ble_app_set_cbk(uint8_t conn_idx, sibles_set_cbk_t *para)
 {
     switch (para->idx)
     {
     case BLE_APP_TX_VALUE:
     {
+        s_custom_rx_conn = conn_idx; /* login / bond 隨後就在這條上處理 */
         L1_receive_data_without_crc_check(para->value, para->len);
         break;
     }
@@ -570,6 +574,10 @@ static volatile bool bluetooth_broadcasting_status;
 #define BLE_APP_MAX_LINKS 2
 void ble_app_advertising_start(bool mouse_mode, bool pairing_mode);
 static volatile uint8_t s_link_mask; /* bit n = conn_idx n 連著(conn_idx < 8) */
+/* 每條連線的對方位址(連上時記)與最後一次寫 SkaiLink 自家服務的連線 —— 只有手機
+   會寫這個服務,電腦(HID host)不會。雙連線時靠這兩個分出手機與電腦。 */
+static uint8_t s_link_addr[8][6];
+static bool s_phone_addr_known;
 static volatile bool s_second_link_allowed;
 
 uint8_t ble_app_link_count(void)
@@ -586,6 +594,21 @@ uint8_t ble_app_link_count(void)
 bool ble_app_link_is_up(uint8_t conn_idx)
 {
     return conn_idx < 8 && (s_link_mask & (1u << conn_idx)) != 0;
+}
+
+/* 這條連線的對方是不是已知的手機(本次開機 login/bond 過的那支)。
+   手機位址還不知道時回 false,由呼叫端決定要不要保守處理。 */
+extern uint8_t peer_addr[6];
+bool ble_app_link_is_phone(uint8_t conn_idx)
+{
+    if (conn_idx >= 8 || !s_phone_addr_known)
+        return false;
+    return rt_memcmp(s_link_addr[conn_idx], peer_addr, 6) == 0;
+}
+
+bool ble_app_phone_addr_known(void)
+{
+    return s_phone_addr_known;
 }
 
 /* 廣播是否還有空位(呼叫端持有 critical section 或接受 race 的讀取)。 */
@@ -1944,8 +1967,17 @@ uint8_t peer_addr[6];
 void set_main_phonepeer_addr(void)
 {
     app_env_t *env = ble_app_get_env();
-    rt_memcpy(peer_addr, env->conn_para.peer_addr.addr, 6);
-    phone_device_idx = env->conn_idx;
+    /* 手機 = 送 login/bond 進來的那條,不是「最後連上的那條」(env->conn_idx):
+       刷機重開後手機與電腦幾乎同時重連,電腦若晚一步連上,舊寫法會把電腦當成手機。 */
+    uint8_t idx = s_custom_rx_conn;
+    if (!ble_app_link_is_up(idx))
+        idx = env->conn_idx;
+    if (idx < 8 && ble_app_link_is_up(idx))
+        rt_memcpy(peer_addr, s_link_addr[idx], 6);
+    else
+        rt_memcpy(peer_addr, env->conn_para.peer_addr.addr, 6);
+    s_phone_addr_known = true;
+    phone_device_idx = idx;
     LOG_D("phone_device_idx: %d", phone_device_idx);
 }
 
@@ -1970,7 +2002,10 @@ int ble_app_event_handler(uint16_t event_id, uint8_t *data, uint16_t len,
     {
         ble_gap_connect_ind_t *ind = (ble_gap_connect_ind_t *)data;
         if (ind->conn_idx < 8)
+        {
             s_link_mask |= (uint8_t)(1u << ind->conn_idx);
+            rt_memcpy(s_link_addr[ind->conn_idx], ind->peer_addr.addr, 6);
+        }
         env->conn_idx = ind->conn_idx;
         env->conn_para.conn_interval = ind->con_interval;
         env->conn_para.peer_addr_type = ind->peer_addr_type;

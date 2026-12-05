@@ -25,6 +25,8 @@
 #ifndef BSP_USING_PC_SIMULATOR
 extern uint8_t get_main_phonepeer_conn_idx(void);
 extern bool ble_app_link_is_up(uint8_t conn_idx);
+extern bool ble_app_link_is_phone(uint8_t conn_idx);
+extern bool ble_app_phone_addr_known(void);
 extern void ble_app_second_link_allow(bool on);
 extern void ble_app_pc_pairing_start(void);
 #endif
@@ -50,15 +52,22 @@ uint8_t pc_link_conn_idx(void)
     if (s_sim_pc)
         return 1;
 #else
-    /* The computer is the link that subscribed to HID reports and is not the
-       logged-in phone. A HID subscription is required, not just "the other
-       link": before the phone logs in its link would otherwise be mistaken for
-       the computer, and a link without a subscription can't receive reports. */
+    /* The computer is an up link that is not the phone and either wrote a HID
+       CCCD this session, or — once the phone's address is known — has a
+       different peer address. The CCCD alone is not enough: a bonded Windows
+       host does not rewrite it after the watch reboots (2026-12-05: computer
+       linked, watch said "not connected"). Before the phone has logged in this
+       boot an unsubscribed link could still be the phone, so it is not
+       claimed until then. */
     uint8_t phone = get_main_phonepeer_conn_idx();
     uint8_t subs = ble_hid_subscriber_mask();
     for (uint8_t i = 0; i < 8; i++)
     {
-        if (i != phone && (subs & (1u << i)) && ble_app_link_is_up(i))
+        if (i == phone || !ble_app_link_is_up(i))
+            continue;
+        if (subs & (1u << i))
+            return i;
+        if (ble_app_phone_addr_known() && !ble_app_link_is_phone(i))
             return i;
     }
 #endif
@@ -79,6 +88,9 @@ bool pc_link_select_hid_target(void)
     ble_hid_mouse_set_app_route(false);
     ble_hid_mouse_set_web_route(false);
     ble_hid_set_conn_idx(idx);
+#ifndef BSP_USING_PC_SIMULATOR
+    ble_hid_assume_subscribed(idx);
+#endif
     return true;
 }
 

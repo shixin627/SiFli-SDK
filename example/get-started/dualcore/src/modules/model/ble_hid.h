@@ -237,6 +237,9 @@ void ble_hid_on_link_down(uint8_t conn_idx);
 /** Bit n set = conn_idx n has subscribed to a HID input report. */
 uint8_t ble_hid_subscriber_mask(void);
 
+/** Treat a bonded host link as subscribed (it won't rewrite CCCDs on reconnect). */
+void ble_hid_assume_subscribed(uint8_t conn_idx);
+
 /**
  * @brief Route the mouse primitives to the phone (SKAI_LINK) instead of BLE HID.
  *
