@@ -351,7 +351,7 @@ extern "C"
            Keep in lockstep with WatchProtocol.kt/.swift SKAILINK_KEY_AI_PROVIDERS. ── */
         KEY_AI_PROVIDERS = 0x31,
         /* 0x32–0x34 保留不用:曾是經手機轉送的電腦視窗清單(lite OS),改走桌面 app 直連手錶
-           的 PC-link GATT 服務(hcpu/main.c、ADR-0022 §5)。值不要重用。 */
+           的 PC-link GATT 服務(hcpu/ble_pc_link_svc.c、ADR-0022 §5)。值不要重用。 */
     } SKAI_LINK_KEY;
 
     /* Dispatched from communicate_parse.c for cmd_id == SKAI_LINK_COMMAND_ID.

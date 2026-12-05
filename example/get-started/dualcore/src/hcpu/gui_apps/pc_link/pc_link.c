@@ -317,7 +317,6 @@ const pc_task_t *pc_link_task(int index)
 }
 
 const char *pc_link_name(void) { return s_name; }
-pc_os_t pc_link_os(void) { return s_os; }
 
 void pc_link_set_tasks_listener(void (*cb)(void)) { s_listener = cb; }
 
@@ -400,10 +399,9 @@ void pc_link_apply_pending_tasks(void)
 }
 
 /* The desktop app talks to the watch directly over the PC-link GATT service it
-   subscribed to (main.c, ADR-0022 §5) — no phone in between. Without the app
-   running the request goes nowhere and the page keeps its "open the desktop
-   app" line. */
-extern bool ble_pc_link_send(const char *json);
+   subscribed to (ble_pc_link_svc.c, ADR-0022 §5) — no phone in between. Without
+   the app running the request goes nowhere and the page keeps its "open the
+   desktop app" line. */
 
 void pc_link_request_tasks(void)
 {
@@ -434,7 +432,7 @@ static int pc_link_init(void)
         return -RT_ENOMEM;
     }
     rt_thread_startup(tid);
-#if defined(APP_WATCH_LITE_OS) && !defined(BSP_USING_PC_SIMULATOR)
+#ifndef BSP_USING_PC_SIMULATOR
     /* The lite OS keeps a slot open for the computer next to the phone. */
     ble_app_second_link_allow(true);
 #endif

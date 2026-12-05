@@ -11,7 +11,7 @@
  *     opens and closes,
  *   - the computer's window list and picking one. HID cannot carry data, so the
  *     desktop app writes the list over the watch's PC-link GATT service on the
- *     same BLE link (hcpu/main.c, ADR-0022 §5) — no phone in between.
+ *     same BLE link (hcpu/ble_pc_link_svc.c, ADR-0022 §5) — no phone in between.
  *
  * UI lives in pc_touchpad.c (watch-face overlay) and pc_tasks_page.c (bottom page).
  */
@@ -77,7 +77,6 @@ int pc_link_task_count(void);
 const pc_task_t *pc_link_task(int index);
 /** Computer name as the desktop reported it ("" when unknown). */
 const char *pc_link_name(void);
-pc_os_t pc_link_os(void);
 /** Ask the desktop app for a fresh list ({"req":1}). */
 void pc_link_request_tasks(void);
 /** User tapped row `index` ({"pick":i}): the desktop focuses that window. */
@@ -90,11 +89,14 @@ void pc_link_apply_pending_tasks(void);
 /** One listener (the bottom page) redrawn whenever the list changes. */
 void pc_link_set_tasks_listener(void (*cb)(void));
 
+/* ---- transport (hcpu/ble_pc_link_svc.c; PC sim: pc_link_stubs.c) -------- */
+/** One JSON message to the desktop app; false when no app is subscribed. */
+bool ble_pc_link_send(const char *json);
+
 /* ---- UI (pc_touchpad.c / pc_tasks_page.c) -------------------------------- */
 /** Build the (hidden) "not connected" hint inside the watch-face screen. */
 void pc_touchpad_attach(lv_obj_t *face_container);
 void pc_touchpad_detach(void);
-bool pc_touchpad_visible(void);
 /** Finger down on the bare face: computer connected → mouse-mode trackpad driving
     it (returns true: hand the press over to it); otherwise a short "not connected"
     hint (returns false). */
@@ -110,7 +112,6 @@ void pc_tasks_page_on_leave(void);
 void pc_tasks_overlay_pull(int up_px, int released);
 /** Close the over-the-trackpad list (anim=false: at once). */
 void pc_tasks_overlay_close(bool anim);
-bool pc_tasks_overlay_open(void);
 
 #ifdef __cplusplus
 }

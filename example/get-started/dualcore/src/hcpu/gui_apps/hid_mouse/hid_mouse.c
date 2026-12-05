@@ -12586,7 +12586,6 @@ static void devbar_update_name(void)
            目標,所以這件事一直是隱形的;現在 bar 會講,就不能在那個狀態下變空白。 */
 #ifdef APP_WATCH_LITE_OS
         /* lite OS:滑鼠模式的目標是 BLE 直連的電腦(pc_touchpad.c),不是手機。 */
-        extern const char *pc_link_name(void);
         name = pc_link_name();
         if (!name || !name[0])
             name = LV_EXT_STR_GET_BY_KEY(pc_computer, "Computer");
@@ -12842,7 +12841,7 @@ static void appsw_show_sel(void)
 static lv_point_t s_appsw_start;
 #define APPSW_PULL_SLOP_PX 12
 
-static bool lite_appsw_cb(lv_event_t *e)
+static void lite_appsw_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
     lv_indev_t *indev = lv_indev_get_act();
@@ -12853,12 +12852,12 @@ static bool lite_appsw_cb(lv_event_t *e)
         s_appsw_axis = 0;
         if (indev)
             lv_indev_get_point(indev, &s_appsw_start);
-        return true;
+        return;
     }
     if (code == LV_EVENT_PRESSING)
     {
         if (!indev)
-            return true;
+            return;
         lv_point_t p, v;
         lv_indev_get_point(indev, &p);
         lv_indev_get_vect(indev, &v);
@@ -12876,23 +12875,23 @@ static bool lite_appsw_cb(lv_event_t *e)
             else if (LV_ABS(dx) > DEVBAR_SLOP_PX && LV_ABS(dx) >= LV_ABS(dy))
             {
                 if (!pc_link_app_switch_begin())
-                    return true;
+                    return;
                 s_appsw_axis = 1;
                 s_devbar_dragging = true; /* 吃掉放開後那顆 CLICKED */
                 s_devbar_travel = 0;      /* 之後的格數從這裡起算 */
                 s_appsw_sel = 1;
                 appsw_show_sel();
-                return true;
+                return;
             }
             else
             {
-                return true;
+                return;
             }
         }
         if (s_appsw_axis == 2)
         {
             pc_tasks_overlay_pull(dy < 0 ? -dy : 0, 0);
-            return true;
+            return;
         }
         s_devbar_travel += v.x;
         /* 右拖 = 下一個。格數跟著手指:來回拖也對得上。 */
@@ -12910,7 +12909,7 @@ static bool lite_appsw_cb(lv_event_t *e)
             s_appsw_sel--;
         }
         appsw_show_sel();
-        return true;
+        return;
     }
     if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST)
     {
@@ -12934,9 +12933,7 @@ static bool lite_appsw_cb(lv_event_t *e)
             pc_tasks_overlay_pull(up, 1); /* PRESS_LOST → 0 = 縮回 */
         }
         s_appsw_axis = 0;
-        return true;
     }
-    return true;
 }
 
 /* 觸控板收起時(閒置 / 下拉 / 開 app)如果還按著 Alt,放掉。 */
@@ -12955,8 +12952,8 @@ static void devbar_press_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
 #ifdef APP_WATCH_LITE_OS
-    if (lite_appsw_cb(e))
-        return;
+    lite_appsw_cb(e); /* lite: the bar is the app switcher, never a device pager */
+    return;
 #endif
 
     if (code == LV_EVENT_PRESSED)

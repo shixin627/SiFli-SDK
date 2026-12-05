@@ -19,6 +19,10 @@
 #include "communicate_task.h"
 #include "lv_ext_resource_manager.h"
 
+#ifdef APP_WATCH_LITE_OS
+#include "pc_link.h"
+#endif
+
 #define DBG_TAG "app.top_panel"
 #define DBG_LVL DBG_LOG
 #include <rtdbg.h>
@@ -57,7 +61,6 @@ static bool s_opened = false;
 static void lite_exit_async_cb(void *unused)
 {
     (void)unused;
-    extern void pc_touchpad_hide(void);
     pc_touchpad_hide();
 }
 #endif
@@ -133,10 +136,7 @@ static void mouse_layer_activate(void)
        的那台 → 預設挑一台）。registry 真的空才 active < 0 = 直控手機、不開 route。 */
 #ifdef APP_WATCH_LITE_OS
     /* lite:滑鼠模式 = 電腦觸控板,BLE HID 直連電腦(不經手機中繼)。 */
-    {
-        extern bool pc_link_select_hid_target(void);
-        pc_link_select_hid_target();
-    }
+    pc_link_select_hid_target();
 #else
     ble_hid_mouse_set_app_route(hid_mouse_active_device_index() >= 0);
 #endif

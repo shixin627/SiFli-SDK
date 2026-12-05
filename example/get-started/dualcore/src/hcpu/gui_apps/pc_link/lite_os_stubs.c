@@ -2,15 +2,12 @@
  * @file lite_os_stubs.c
  * @brief Lite watch OS: no-op stand-ins for the apps that are not built.
  *
+ * Built only in the lite OS (this directory depends on APP_WATCH_LITE_OS).
  * gui_apps/SConscript skips the app directories listed in `lite_skip`, but
  * shared modules (bloc_*, communicate, skai SDK, the instruction list) still
  * call into a few of their entry points. Each stub here keeps the original
  * signature and does the "app is closed" thing — no state, no UI.
  */
-#include <rtconfig.h>
-
-#ifdef APP_WATCH_LITE_OS
-
 #include <rtthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -72,5 +69,3 @@ void tv_remote_handle_state(const char *name, const char *platform,
     (void)state;
     (void)detail;
 }
-
-#endif /* APP_WATCH_LITE_OS */

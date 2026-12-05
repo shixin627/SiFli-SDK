@@ -200,11 +200,6 @@ static void timer_cb(lv_timer_t *t)
 /* public                                                                     */
 /* -------------------------------------------------------------------------- */
 
-bool pc_touchpad_visible(void)
-{
-    return s_mouse_on || s_hint_on;
-}
-
 bool pc_touchpad_show(void)
 {
     bool on = false;

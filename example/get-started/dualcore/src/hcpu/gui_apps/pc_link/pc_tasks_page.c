@@ -51,8 +51,6 @@ static bool s_ovl_drag;  /* this press is pulling the list back down */
 static bool s_ovl_drag_ok;
 static lv_coord_t s_ovl_press_y;
 
-static void ovl_close(bool anim);
-
 /* Bend rows toward the round display edge and fade them away from the centre —
    the same look as the instruction list. Parabolic approximation of a circle. */
 static void list_curve(lv_obj_t *list)
@@ -95,7 +93,7 @@ static void row_click_cb(lv_event_t *e)
         if (s_ovl_drag)
             return; /* that press was a pull-down, not a pick */
         pc_link_pick_task(index);
-        ovl_close(true); /* over the trackpad: back to the trackpad */
+        pc_tasks_overlay_close(true); /* over the trackpad: back to the trackpad */
         return;
     }
     pc_link_pick_task(index);
@@ -322,7 +320,7 @@ static bool ovl_begin(void)
     return true;
 }
 
-static void ovl_close(bool anim)
+void pc_tasks_overlay_close(bool anim)
 {
     if (!s_ovl)
         return;
@@ -366,16 +364,6 @@ void pc_tasks_overlay_pull(int up_px, int released)
     }
 }
 
-void pc_tasks_overlay_close(bool anim)
-{
-    ovl_close(anim);
-}
-
-bool pc_tasks_overlay_open(void)
-{
-    return s_ovl;
-}
-
 /* Pull the open list back down from its top (or from the empty page) = close. */
 static void ovl_press_cb(lv_event_t *e)
 {
@@ -410,7 +398,7 @@ static void ovl_press_cb(lv_event_t *e)
         if (lv_obj_get_y(s_page) >= OVL_CLOSE_PX)
         {
             LOG_I("tasks over trackpad: close");
-            ovl_close(true);
+            pc_tasks_overlay_close(true);
         }
         else
         {

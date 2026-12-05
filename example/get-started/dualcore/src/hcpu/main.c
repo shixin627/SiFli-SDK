@@ -1996,15 +1996,10 @@ void ble_app_pc_pairing_stop(void)
 {
     adv_backoff_stop();
     if (SkaiWatchSys.gap_conn_state == GAP_CONN_STATE_CONNECTED)
-    {
         s_adv_interval = s_adv_slow;
-        ble_app_advertising_start(false, false);
-    }
     else
-    {
         adv_backoff_start();
-        ble_app_advertising_start(false, false);
-    }
+    ble_app_advertising_start(false, false);
 }
 
 uint8_t peer_addr[6];
