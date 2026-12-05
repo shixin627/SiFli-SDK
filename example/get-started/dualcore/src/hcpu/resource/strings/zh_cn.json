@@ -226,5 +226,6 @@
   "pc_pairing": "配對中…請在電腦的藍牙設定新增「Skaiwalk Air」",
   "pc_tasks_empty": "尚未同步視窗",
   "pc_tasks_hint": "請在電腦開啟 Skaiwalk 桌面 app",
+  "pc_computer": "電腦",
   "settings_short": "設定"
 }

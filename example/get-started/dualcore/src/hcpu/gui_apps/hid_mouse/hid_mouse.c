@@ -12492,7 +12492,15 @@ static void devbar_update_name(void)
            拉媒體頁**本來就會換控制目標** —— media_col_bind() 依落點那一欄綁,落在第一欄
            (手機)時直接 hid_mouse_clear_active_device()。以前滑鼠頁沒有任何地方顯示控制
            目標,所以這件事一直是隱形的;現在 bar 會講,就不能在那個狀態下變空白。 */
+#ifdef APP_WATCH_LITE_OS
+        /* lite OS:滑鼠模式的目標是 BLE 直連的電腦(pc_touchpad.c),不是手機。 */
+        extern const char *pc_link_name(void);
+        name = pc_link_name();
+        if (!name || !name[0])
+            name = LV_EXT_STR_GET_BY_KEY(pc_computer, "Computer");
+#else
         name = LV_EXT_STR_GET_BY_KEY(connected_phone, "Phone");
+#endif
     }
     const char *cur = lv_label_get_text(s_devbar_label);
     if (cur && strcmp(cur, name) == 0)

@@ -303,6 +303,38 @@ void clock_main_heap_log(const char *tag)
           (unsigned)(total - used), (unsigned)mx);
 }
 
+/* 進滑鼠模式(R47 停車格 settle;lite OS 碰錶盤)共用:先讓出 heap 再建滑鼠圖層。
+   落點 / tile 收尾由呼叫端負責。 */
+void clock_main_conv_poll_set(bool on);
+void clock_main_mouse_mode_enter(void)
+{
+    clock_main_conv_poll_set(false);
+    clock_main_heap_log("mouse-enter-before");
+    /* R32:滑鼠頁要一大塊 heap,而浮動清單即使 HIDDEN 也把每一列的 LVGL 物件
+       全留著(session 注入後列數翻倍,錶盤閒置只剩 ~40KB)。先把列的 UI 釋放
+       —— 資料不動,下次開清單由 instruction_list_ensure_ui 原路重建。 */
+    {
+        extern void instruction_list_release_ui(void);
+        instruction_list_release_ui();
+    }
+    /* heap 輪:控制頁的 App List 網格也在滑鼠圖層建起來**之前**放掉。 */
+    control_center_applist_release();
+    clock_main_heap_log("mouse-enter-list-freed");
+    /* R38:量出來的事實 —— 開機建完所有頁面是 used 220K/free 103K,但實際使用
+       時 free 只剩 ~49K,執行期多吃的 ~54K 最大宗就是這張**全螢幕模糊錶盤圖**
+       (GAUS_CLOCK1_BG,從 NAND 載入後解碼常駐在 LVGL image cache;gaus_dial_img
+       與 dev_change_gaus_img 共用同一個 cache entry)。滑鼠圖層自己要 ~41.5K,
+       進去後只剩 ~8K,退出時要同時亮出 tileview 合成就 `sys memory is full!`。
+       滑鼠模式期間這張圖完全看不到,先把它的 cache 丟掉,回錶盤再重新解碼。 */
+    if (gaus_dial_bg && lv_obj_is_valid(gaus_dial_bg))
+        lv_obj_add_flag(gaus_dial_bg, LV_OBJ_FLAG_HIDDEN);
+    lv_img_cache_invalidate_src(GAUS_CLOCK1_BG);
+    clock_main_heap_log("mouse-enter-blur-dropped");
+    lv_top_panel_mouse_enter();
+    /* 進場一律歸零位移(上一輪下拉的殘留 / 任何漏網的 SCROLL)。 */
+    lv_top_panel_mouse_layer_set_offset_y(0);
+}
+
 void clock_main_mouse_pulldown_reveal(void)
 {
     if (!app_clock_main_status_bar || !lv_obj_is_valid(app_clock_main_status_bar))
@@ -708,30 +740,7 @@ static void app_clock_main_status_bar_event_cb(lv_event_t *event)
                物件,hard fault(mem manage,PC=lv_obj_mark_layout_as_dirty,LR=
                lv_obj_class_init_obj;founder 2026-08-12「從媒體頁往上滑進滑鼠頁就
                當機」)。 */
-            clock_main_conv_poll_set(false);
-            clock_main_heap_log("mouse-enter-before");
-            /* R32:滑鼠頁要一大塊 heap,而浮動清單即使 HIDDEN 也把每一列的 LVGL 物件
-               全留著(session 注入後列數翻倍,錶盤閒置只剩 ~40KB)。先把列的 UI 釋放
-               —— 資料不動,下次開清單由 instruction_list_ensure_ui 原路重建。 */
-            {
-                extern void instruction_list_release_ui(void);
-                instruction_list_release_ui();
-            }
-            /* heap 輪:控制頁的 App List 網格也在滑鼠圖層建起來**之前**放掉。 */
-            control_center_applist_release();
-            clock_main_heap_log("mouse-enter-list-freed");
-            /* R38:量出來的事實 —— 開機建完所有頁面是 used 220K/free 103K,但實際使用
-               時 free 只剩 ~49K,執行期多吃的 ~54K 最大宗就是這張**全螢幕模糊錶盤圖**
-               (GAUS_CLOCK1_BG,從 NAND 載入後解碼常駐在 LVGL image cache;gaus_dial_img
-               與 dev_change_gaus_img 共用同一個 cache entry)。滑鼠圖層自己要 ~41.5K,
-               進去後只剩 ~8K,退出時要同時亮出 tileview 合成就 `sys memory is full!`。
-               滑鼠模式期間這張圖完全看不到,先把它的 cache 丟掉,回錶盤再重新解碼。 */
-            lv_obj_add_flag(gaus_dial_bg, LV_OBJ_FLAG_HIDDEN);
-            lv_img_cache_invalidate_src(GAUS_CLOCK1_BG);
-            clock_main_heap_log("mouse-enter-blur-dropped");
-            lv_top_panel_mouse_enter();
-            /* 進場一律歸零位移(上一輪下拉的殘留 / 任何漏網的 SCROLL)。 */
-            lv_top_panel_mouse_layer_set_offset_y(0);
+            clock_main_mouse_mode_enter();
             clock_main_heap_log("mouse-enter-after");
             middle_layer_tileview_index = 255; /* 下次 settle 一定重跑收尾 */
             lv_obj_set_tile_id(obj, 1, 1, false);

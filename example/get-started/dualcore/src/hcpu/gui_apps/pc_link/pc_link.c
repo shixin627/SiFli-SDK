@@ -33,9 +33,23 @@ extern void ble_app_pc_pairing_start(void);
 /* link                                                                       */
 /* -------------------------------------------------------------------------- */
 
+#ifdef BSP_USING_PC_SIMULATOR
+/* Sim: `pc_fake 1` pretends a computer is linked on conn 1 (UI only). */
+static bool s_sim_pc;
+static void pc_fake(int argc, char **argv)
+{
+    s_sim_pc = argc > 1 && argv[1][0] == '1';
+    rt_kprintf("pc_fake %d\n", s_sim_pc);
+}
+MSH_CMD_EXPORT(pc_fake, sim: fake a connected computer);
+#endif
+
 uint8_t pc_link_conn_idx(void)
 {
-#ifndef BSP_USING_PC_SIMULATOR
+#ifdef BSP_USING_PC_SIMULATOR
+    if (s_sim_pc)
+        return 1;
+#else
     /* The computer is the link that subscribed to HID reports and is not the
        logged-in phone. A HID subscription is required, not just "the other
        link": before the phone logs in its link would otherwise be mistaken for

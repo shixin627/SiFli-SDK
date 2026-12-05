@@ -226,5 +226,6 @@
   "pc_pairing": "Pairing... add Skaiwalk Air in your computer's Bluetooth settings",
   "pc_tasks_empty": "No windows synced yet",
   "pc_tasks_hint": "Open the Skaiwalk desktop app on your computer",
+  "pc_computer": "Computer",
   "settings_short": "Settings"
 }

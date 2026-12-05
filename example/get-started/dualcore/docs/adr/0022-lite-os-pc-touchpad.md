@@ -30,14 +30,22 @@ HOME tile 的 dir 收成 TOP|BOTTOM。進入下方頁時,電腦打開 multitask 
 (Windows Win+Tab / macOS Ctrl+↑);離開時送 ESC,但如果剛選了一個視窗就**不**送,
 因為桌面在切換視窗時已經自己把檢視關了。
 
-### 3. 觸控板疊在錶盤上 (`pc_touchpad.c`)
+### 3. 碰錶盤 = 原版滑鼠模式觸控板 (`pc_touchpad.c`)
 
-- 背景用錶盤同一張毛玻璃圖(`clock_main_blur_img_src()`)。手指**按下**錶盤就浮出(不等放開):
-  真機的「碰一下」常超過 LVGL 長按門檻,舊版等 RELEASED 才叫,被長按(搖晃開滑鼠)路徑吃掉,
-  觸控板永遠不出來(2026-12-05 真機回報)。lite 不 arm 長按搖晃(沒有滑鼠 app)。
-  橫向拖曳鎖成 route 4,同一次按壓直接開始移動游標;垂直拉頁(route 3)鎖定時收回觸控板。
-- 15 秒沒有觸控就淡出回錶盤。沒連電腦時 3 秒就收,並顯示「控制中心 > 配對電腦」。
-- 狀態列的邊緣觸發區留在最上層,所以從上、下緣拉頁面不會被觸控板吃掉。
+- 有連電腦:點一下錶盤(含長按 / 水平拖,放開時觸發)就進**原版滑鼠模式**
+  (`clock_main_mouse_mode_enter()` → `lv_top_panel_mouse_enter()` → hid_mouse:觸控板 +
+  滾輪環 + 底部 bar 上滑多工),跟完整版從下方停車格進去的是同一層,進場的 heap 釋放
+  (R32/R38)也共用。founder 2026-12-05:要的是「周圍是滾輪的那個板」,不是另做一張浮層。
+- 控制目標:`hid_mouse_clear_active_device()` + `pc_link_select_hid_target()`,BLE HID 直連
+  電腦,不走手機中繼。hid_mouse 的設備列刷新會把 HID 指回 bonded active device(手機),
+  所以每 500 ms 重新指回電腦。底部 bar 顯示電腦名(沒有就「電腦」)。
+- 退出:15 秒沒觸控(`lv_disp_get_inactive_time`)、電腦斷線、開別的 app;頂部下拉 =
+  直接進通知頁(settle 離開錶盤格時收掉滑鼠模式)。lite 的 (1,2) 是電腦視窗列表,
+  不能當完整版那種「跟手拉回錶盤」的底,所以 `panel_reveal_cb` 在 lite 改成 async 退出。
+- 沒連電腦:只浮出 3 秒的「電腦未連線 / 控制中心 > 配對電腦」提示(毛玻璃底)。
+  這張浮層**不能用物件級 `lv_obj_set_style_opa()`**:LVGL 8.3 會走 simple layer 中介圖層,
+  這塊硬體不支援,第一次在真機上畫出來就當機(2026-12-05);改逐項 bg/img/text opa。
+- 長按:lite 不 arm「長按 + 搖晃開滑鼠 app」,否則放開被擋、觸控板叫不出來(2026-12-05 真機)。
 
 ### 4. 雙 BLE 連線(推翻 ADR-0008 的「單一主連線」,僅限 lite)
 

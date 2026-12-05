@@ -75,17 +75,14 @@ void pc_link_set_tasks_json(const char *json);
 void pc_link_set_tasks_listener(void (*cb)(void));
 
 /* ---- UI (pc_touchpad.c / pc_tasks_page.c) -------------------------------- */
-/** Build the hidden touchpad overlay inside the watch-face container. */
+/** Build the (hidden) "not connected" hint inside the watch-face screen. */
 void pc_touchpad_attach(lv_obj_t *face_container);
 void pc_touchpad_detach(void);
 bool pc_touchpad_visible(void);
-/** Raise the overlay (touch on the bare face). */
+/** Tap on the bare face: computer connected → mouse-mode trackpad driving it;
+    otherwise a short "not connected" hint. */
 void pc_touchpad_show(void);
 void pc_touchpad_hide(void);
-/** Face-catcher hand-off: the press that raised the overlay keeps driving it. */
-void pc_touchpad_touch_begin(lv_coord_t x, lv_coord_t y);
-void pc_touchpad_touch_move(lv_coord_t x, lv_coord_t y);
-void pc_touchpad_touch_end(lv_coord_t x, lv_coord_t y);
 
 /** Bottom page (1,2) content. */
 lv_obj_t *pc_tasks_page_create(lv_obj_t *tile);
