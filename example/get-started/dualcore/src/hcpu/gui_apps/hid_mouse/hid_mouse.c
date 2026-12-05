@@ -4108,6 +4108,18 @@ static void dial_hold_timer_cb(lv_timer_t *t)
     /* 清掉觸控板 tap/long-press 狀態機：armed 期間手指按著不動，不能讓原本
        long-press 誤觸發左鍵（進拖曳時才主動按左鍵）。 */
     ble_hid_mouse_cancel_touch();
+#ifdef APP_WATCH_LITE_OS
+    /* lite(電腦觸控板):按住不動滿 DIAL_HOLD_TO_START_MS 當下就送右鍵,不等放開
+       (founder 2026-12-05)。這一按就此結束拖曳判定:之後手指滑只移游標(右鍵選單
+       裡移動),放開不點(press 已超過 PRESSED_TIME_MS)。拖曳改走「點兩下按住」。 */
+    if (control_provider.ble_hid_mouse_right_click)
+    {
+        LOG_I("[drag] trackpad hold %dms -> right click", DIAL_HOLD_TO_START_MS);
+        control_provider.ble_hid_mouse_right_click();
+        motor_pattern_tap();
+        return;
+    }
+#endif
     motor_pattern_tap(); /* arm 進長按:小震(founder 2026-07-24 由大震改小震) */
     /* arm 瞬間凍結游標+清甩動記錄(founder:選字後體感拖曳變重新框選——arm 前的
        自由移動/甩動前奏把游標帶離選取區,左鍵才按下去=從新位置開始框選。凍結後
@@ -4494,16 +4506,6 @@ static void plain_event_cb(lv_event_t *e)
             lv_indev_get_point(indev, &rp);
             s_hw_hold_armed = false;
             BLE_HID_Mouse_Touch_Release((uint16_t)rp.x, (uint16_t)rp.y);
-#ifdef APP_WATCH_LITE_OS
-            /* lite(電腦觸控板):長按不拖就放開 = 右鍵(founder 2026-12-05)。
-               arm 後手指滑 = 觸控拖曳、手腕動 = 體感拖曳,都在上面先走掉,不會到這。 */
-            if (control_provider.ble_hid_mouse_right_click)
-            {
-                LOG_I("[drag] hold released without drag -> right click");
-                control_provider.ble_hid_mouse_right_click();
-                motor_pattern_tap();
-            }
-#endif
             user_touching = false;
             break;
         }

@@ -41,8 +41,13 @@ HOME tile 的 dir 收成 TOP|BOTTOM。進入下方頁時,電腦打開 multitask 
   (`hid_mouse_lite_summon_press()`,300 ms 內有效)在觸控板只移游標 —— 不點、不 arm 長按
   拖曳、不進滾輪環,免得叫觸控板順手點到電腦。代價:連著電腦時錶盤中央的上下滑不再拉頁
   (通知 / 視窗列表走邊緣熱區、觸控板底部 bar)。
-- 長按觸控板(0.7 s arm)不拖就放開 = **右鍵**(lite;完整版是「無事」)。arm 後手指滑 =
-  觸控 1:1 拖曳、手腕動 = 體感拖曳,照舊。
+- 長按觸控板:按住不動滿 0.7 s **當下**就送右鍵 + 小震,不等放開(lite;founder 2026-12-05)。
+  之後這一按手指滑只移游標(在右鍵選單裡移動)、放開不點。代價:lite 沒有「長按後拖曳 /
+  長按後手腕體感拖曳」,拖曳走「點兩下按住」(ble_hid 的 double-tap-hold)。
+- 快速點兩下 = 雙擊(`ble_hid.c`,兩版共用):第二下落在 300 ms 視窗內原本直接進
+  double-tap-hold 拖曳(左鍵按住),第一下延遲的單擊被取消 → 主機只收到一次 click。
+  現在第二下若 300 ms 內放開且沒移動,放開時補一顆 click = 主機看到兩次 click(雙擊);
+  按住或移動照舊是拖曳。
 - **體感(飛鼠)要 `_at_home == false` 才跑**:`bloc_motion_tracking` 在 `is_at_home()` 就
   early return,丟掉每一幀 IMU。完整版進滑鼠模式時 tileview settle 會重算 `_at_home`;lite 的
   觸控板直接蓋在錶盤上、錶盤 1 s tick 也停了,`_at_home` 會一直是 1 → 按住傾斜移游標、

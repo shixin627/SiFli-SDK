@@ -1190,6 +1190,15 @@ static uint16_t   s_press_start_y = 0;
 
 static int mouse_sq_dist(int dx, int dy) { return dx * dx + dy * dy; }
 
+/* Long-press entered from a quick 2nd tap (double-tap-and-hold = drag). Released
+   without moving = it was a plain double-tap: the left down/up of the hold is the
+   2nd click and the deferred 1st click never went out, so one more click makes it
+   a real double-click on the host (founder 2026-12-05: "快速點兩下沒有偵測到"). */
+static bool s_dbl_tap_hold  = false;
+static bool s_dbl_tap_moved = false;
+static rt_tick_t s_dbl_tap_tick;
+#define MOUSE_DOUBLETAP_HOLD_MAX_MS 300 /* held longer = meant to drag, not a double-click */
+
 static void mouse_enter_long_press(void)
 {
     if (s_touch_state == MOUSE_TOUCH_LONG_PRESSING)
@@ -1366,6 +1375,9 @@ void BLE_HID_Mouse_Touch_Press(uint16_t x, uint16_t y)
             s_press_start_y = y;
             s_touch_state = MOUSE_TOUCH_ARMED;    /* treat as pressed-in */
             mouse_enter_long_press();
+            s_dbl_tap_hold = true;
+            s_dbl_tap_moved = false;
+            s_dbl_tap_tick = rt_tick_get();
             return;
         }
         /* Different place → honour the pending single click, then restart. */
@@ -1374,6 +1386,7 @@ void BLE_HID_Mouse_Touch_Press(uint16_t x, uint16_t y)
     }
 
     /* Clear any residuals from an abnormal prior interaction. */
+    s_dbl_tap_hold = false;
     long_press_timer_cancel();
     edge_pan_stop();
     if (s_touch_state == MOUSE_TOUCH_LONG_PRESSING)
@@ -1400,6 +1413,14 @@ void BLE_HID_Mouse_Touch_Move(uint16_t x, uint16_t y)
     }
     else if (s_touch_state == MOUSE_TOUCH_LONG_PRESSING)
     {
+        if (s_dbl_tap_hold && !s_dbl_tap_moved)
+        {
+            int dx = (int)x - (int)s_press_start_x;
+            int dy = (int)y - (int)s_press_start_y;
+            if (mouse_sq_dist(dx, dy) >
+                MOUSE_DOUBLECLICK_RADIUS_PX * MOUSE_DOUBLECLICK_RADIUS_PX)
+                s_dbl_tap_moved = true;
+        }
         edge_pan_update(x, y);
     }
 }
@@ -1414,7 +1435,16 @@ bool BLE_HID_Mouse_Touch_Release(uint16_t x, uint16_t y)
 
     if (s_touch_state == MOUSE_TOUCH_LONG_PRESSING)
     {
+        bool dbl = s_dbl_tap_hold && !s_dbl_tap_moved &&
+                   (rt_tick_get() - s_dbl_tap_tick) <
+                       rt_tick_from_millisecond(MOUSE_DOUBLETAP_HOLD_MAX_MS);
+        s_dbl_tap_hold = false;
         mouse_exit_long_press();
+        if (dbl)
+        {
+            LOG_I("HID mouse double-click");
+            BLE_HID_Mouse_LeftClick();
+        }
         return true;    /* caller must skip its own click */
     }
 
@@ -1438,6 +1468,7 @@ bool BLE_HID_Mouse_Touch_Release(uint16_t x, uint16_t y)
    （左鍵按著）則先放開。 */
 void ble_hid_mouse_cancel_touch(void)
 {
+    s_dbl_tap_hold = false;
     long_press_timer_cancel();
     pending_click_timer_cancel();
     edge_pan_stop();
