@@ -59,6 +59,7 @@ static lv_obj_t *s_pair_btn = NULL;   /* no computer: white capsule, toggles pai
 static lv_obj_t *s_pair_label = NULL;
 static lv_timer_t *s_pair_timer = NULL; /* while pairing: notice connect / timeout */
 static bool s_active;
+static bool s_drawn_connected; /* pc_link_connected() at the last refresh */
 
 static lv_obj_t *s_bubble[PC_TASKS_MAX];
 static int s_n;              /* windows on the wheel */
@@ -349,6 +350,7 @@ static void page_refresh_ex(bool keep)
     int start = (keep && s_n > 0) ? wheel_index(s_wheel_pos) : 0;
 
     bool connected = pc_link_connected();
+    s_drawn_connected = connected;
     int n = connected ? pc_link_task_count() : 0;
     if (n > PC_TASKS_MAX)
         n = PC_TASKS_MAX;
@@ -399,15 +401,12 @@ static void page_refresh_ex(bool keep)
         }
         else
         {
+            /* Connected, no window list (the desktop app is not running): nothing
+               in the middle — this page lands on the trackpad, and the trackpad
+               plus the computer's own multitask view still work without the app
+               (founder 2026-12-06: no "open the desktop app" line there). */
             lv_obj_add_flag(s_pair_btn, LV_OBJ_FLAG_HIDDEN);
-            /* Connected, nothing synced: the one line that tells the user what
-               to do is enough (founder 2026-12-05: the "No windows synced yet"
-               title sat on top of it). */
-            lv_label_set_text(s_empty_hint, LV_EXT_STR_GET_BY_KEY(
-                                                pc_tasks_hint,
-                                                "Open the Skaiwalk desktop app on your computer"));
-            lv_obj_set_style_text_color(s_empty_hint, lv_color_white(), 0);
-            lv_obj_align(s_empty_hint, LV_ALIGN_CENTER, 0, 0);
+            lv_obj_add_flag(s_empty_hint, LV_OBJ_FLAG_HIDDEN);
         }
         return;
     }
@@ -728,6 +727,15 @@ lv_obj_t *pc_tasks_page_create(lv_obj_t *tile)
     s_active = false;
     page_refresh_ex(false);
     return s_page;
+}
+
+/** Face being dragged toward this page: a computer that came or went without a
+    list arriving (no desktop app = no list = no refresh) would otherwise still
+    show the old state while the page slides in. Cheap when nothing changed. */
+void pc_tasks_page_sync(void)
+{
+    if (s_page && !s_ovl && pc_link_connected() != s_drawn_connected)
+        page_refresh_ex(false);
 }
 
 /** Bottom page settled in view. */

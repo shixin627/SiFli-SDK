@@ -110,6 +110,8 @@ void pc_touchpad_hide(void);
 lv_obj_t *pc_tasks_page_create(lv_obj_t *tile);
 void pc_tasks_page_on_enter(void);
 void pc_tasks_page_on_leave(void);
+/** The face is being dragged toward the bottom page: redraw if the computer came or went. */
+void pc_tasks_page_sync(void);
 /** Trackpad bottom bar pulled up: the same list slides up over the trackpad,
     following the finger. released=1 decides open vs snap back. */
 void pc_tasks_overlay_pull(int up_px, int released);

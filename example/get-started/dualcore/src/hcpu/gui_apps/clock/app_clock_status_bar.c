@@ -622,6 +622,12 @@ static void app_clock_main_status_bar_event_cb(lv_event_t *event)
         /* sx == HOME:垂直軸。 */
         {
             lv_coord_t up = LV_VER_RES - sy; /* >0 = 往面板;<0 = 往控制頁 */
+#ifdef APP_WATCH_LITE_OS
+            /* 往下方電腦頁拉:電腦連上/斷開後頁面可能還沒重畫(沒開桌面 app 就不會
+               有清單觸發 refresh),滑進來前對一次連線狀態。 */
+            if (up < 0)
+                pc_tasks_page_sync();
+#endif
             /* 滑鼠模式下拉面板的黑底跟手漸黑(錶盤路徑由 gaus_dial_bg 負責,
                那層在滑鼠圖層底下看不到)。 */
             lv_coord_t upc = up;
