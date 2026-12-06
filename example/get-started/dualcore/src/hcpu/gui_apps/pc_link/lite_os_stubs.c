@@ -4,7 +4,7 @@
  *
  * Built only in the lite OS (this directory depends on APP_WATCH_LITE_OS).
  * gui_apps/SConscript skips the app directories listed in `lite_skip`, but
- * shared modules (bloc_*, communicate, skai SDK, the instruction list) still
+ * shared modules (bloc_*, communicate, skai SDK, the watch face) still
  * call into a few of their entry points. Each stub here keeps the original
  * signature and does the "app is closed" thing — no state, no UI.
  */
@@ -22,16 +22,10 @@ char *GAUS_DEFAULT_PICTURE = "/assets/gaus_images/gaus_default_picture.bin";
 void app_exercise_background_hr_cb(int hr) { (void)hr; }
 #endif
 
-/* timer (instruction list quick timer) */
+/* timer (PC simulator fixture sim_timer only) */
+#ifdef BSP_USING_PC_SIMULATOR
 bool app_timer_quick_start(uint32_t seconds) { (void)seconds; return false; }
-void app_timer_quick_cancel(void) {}
-bool app_timer_take_pending_reminder(void) { return false; }
-uint32_t app_timer_remaining(bool *paused)
-{
-    if (paused)
-        *paused = false;
-    return 0;
-}
+#endif
 
 /* weather */
 void notify_weather_screen_update(void) {}

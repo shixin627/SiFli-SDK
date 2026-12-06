@@ -10,6 +10,11 @@ inc = [cwd]
 
 # add LittlevGL common include
 src = src + Glob('*.c')
+# Lite watch OS: no action list, no session list (lite_os_stubs.c keeps the
+# entry points other modules still call). lv_left_cards stays: the multitask
+# page draws its cards with it.
+if GetDepend('APP_WATCH_LITE_OS'):
+    SrcRemove(src, ['instruction_list.c', 'lv_instruction_list_layout.c', 'lv_session_pager.c'])
 
 LOCAL_CCFLAGS = ''
 

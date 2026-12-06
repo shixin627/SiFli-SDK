@@ -22,5 +22,4 @@ touch_tap 233 233
 pc_fake 1
 touch_tap 233 233
 goto_app Main
-list_tdd
 app_status
