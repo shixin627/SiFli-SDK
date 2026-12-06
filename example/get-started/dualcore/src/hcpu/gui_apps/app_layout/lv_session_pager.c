@@ -472,7 +472,7 @@ static void sp_add_bubble(lv_obj_t *list, const char *text, bool from_ai)
    不再是大卡片。preview 捨棄;來源設備名保留為右側小字(R1 決策 #3)。 */
 #define SP_ROW_H 68
 #define SP_ROW_RADIUS 18
-#define SP_ROW_BG 0x1C1C1E /* systemGray6 — content layer, no glass (Skaiwalk UI §1.1) */
+#define SP_ROW_BG 0x1C1C1E /* systemGray6 — content layer, no glass */
 #define SP_FONT_ROW_TITLE 19
 #define SP_FONT_ROW_DEVICE 13
 
@@ -930,7 +930,7 @@ static void sp_rebuild_list(void)
 
     if (n == 0)
     {
-        /* Empty state (Skaiwalk UI §4.2): say what the mic below will do. */
+        /* Empty state: say what the mic below will do. */
         lv_obj_t *hint = lv_label_create(s_list_view);
         lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(hint, LV_HOR_RES - SP_LIST_SIDE_PAD - 40);
