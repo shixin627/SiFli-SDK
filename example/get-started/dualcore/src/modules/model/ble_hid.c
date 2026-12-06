@@ -1206,6 +1206,53 @@ static bool s_dbl_tap_moved = false;
 static rt_tick_t s_dbl_tap_tick;
 #define MOUSE_DOUBLETAP_HOLD_MAX_MS 300 /* held longer = meant to drag, not a double-click */
 
+#ifdef APP_WATCH_LITE_OS
+/* lite: the 1st tap already clicked on lift; a 2nd press soon after at the same
+   place is a tap-drag (hid_mouse.c takes it with ble_hid_mouse_take_tap and runs
+   its 1:1 drag: left button down, lifting at once = the 2nd click of a
+   double-click, sliding = selecting text; founder 2026-12-06). */
+static bool s_lite_tap_valid;
+static rt_tick_t s_lite_tap_tick;
+static uint16_t s_lite_tap_x, s_lite_tap_y;
+#endif
+
+/* A tap just clicked at (x, y): a 2nd press soon after there becomes a tap-drag.
+   Called after the click went out (it blocks ~200 ms), from both click paths —
+   this file's (finger stayed put) and hid_mouse's (finger drifted a few px, which
+   cancels the state here but is still a tap there). No-op outside lite. */
+void ble_hid_mouse_note_tap(uint16_t x, uint16_t y)
+{
+#ifdef APP_WATCH_LITE_OS
+    s_lite_tap_valid = true;
+    s_lite_tap_tick = rt_tick_get();
+    s_lite_tap_x = x;
+    s_lite_tap_y = y;
+#else
+    (void)x;
+    (void)y;
+#endif
+}
+
+/* hid_mouse.c, on a press at (x, y): true (once) when it lands soon after a tap
+   and close to it = this press is a tap-drag. */
+bool ble_hid_mouse_take_tap(uint16_t x, uint16_t y)
+{
+#ifdef APP_WATCH_LITE_OS
+    if (!s_lite_tap_valid)
+        return false;
+    s_lite_tap_valid = false; /* one tap-drag per tap: a 3rd tap is a plain tap */
+    int ddx = (int)x - (int)s_lite_tap_x;
+    int ddy = (int)y - (int)s_lite_tap_y;
+    return (rt_tick_get() - s_lite_tap_tick) <
+               rt_tick_from_millisecond(MOUSE_DOUBLECLICK_WINDOW_MS) &&
+           ddx * ddx + ddy * ddy <= MOUSE_DOUBLECLICK_RADIUS_PX * MOUSE_DOUBLECLICK_RADIUS_PX;
+#else
+    (void)x;
+    (void)y;
+    return false;
+#endif
+}
+
 static void mouse_enter_long_press(void)
 {
     if (s_touch_state == MOUSE_TOUCH_LONG_PRESSING)
@@ -1459,12 +1506,13 @@ bool BLE_HID_Mouse_Touch_Release(uint16_t x, uint16_t y)
     {
 #ifdef APP_WATCH_LITE_OS
         /* lite (computer trackpad): click the moment the finger lifts (founder
-           2026-12-05: "快速點擊一下會有延遲"). No double-tap-and-hold drag here —
-           holding then sliding must only move the cursor; a drag needs the
-           pressure sensor's hard press. Two quick taps are two clicks, which the
-           computer reads as a double-click by itself. */
+           2026-12-05: "快速點擊一下會有延遲"). Two quick taps are two clicks,
+           which the computer reads as a double-click by itself; a 2nd press that
+           stays down and slides drags with the button held (hid_mouse.c). */
         s_touch_state = MOUSE_TOUCH_IDLE;
         BLE_HID_Mouse_LeftClick();
+        /* the press point: the release x/y arrives as 0,0 here (device log 2026-12-06). */
+        ble_hid_mouse_note_tap(s_press_start_x, s_press_start_y);
         return true;
 #else
         /* Short tap — defer the click; a 2nd press inside the window upgrades to long-press. */
@@ -1486,6 +1534,9 @@ bool BLE_HID_Mouse_Touch_Release(uint16_t x, uint16_t y)
    （左鍵按著）則先放開。 */
 void ble_hid_mouse_cancel_touch(void)
 {
+#ifdef APP_WATCH_LITE_OS
+    s_lite_tap_valid = false;
+#endif
     s_dbl_tap_hold = false;
     long_press_timer_cancel();
     pending_click_timer_cancel();

@@ -4015,6 +4015,10 @@ static void handle_released_event(lv_indev_t *indev)
                 LOG_D("Air mouse - click_left");
                 motor_pattern_tap();
                 control_provider.ble_hid_mouse_left_click();
+                /* lite: this tap may start a tap-drag (ble_hid.c); keyed on the
+                   press point like the 2nd press is. */
+                extern void ble_hid_mouse_note_tap(uint16_t x, uint16_t y);
+                ble_hid_mouse_note_tap((uint16_t)start_point.x, (uint16_t)start_point.y);
             }
         }
     #if SIMULATE_MOUSE_RIGHT_BUTTON
@@ -4299,6 +4303,25 @@ static void plain_event_cb(lv_event_t *e)
         }
         handle_pressed_event(indev);
         dial_hold_on_pressed(indev); /* 主觸控板長按→拖曳 arm：武裝 hold 計時器 */
+        /* tap-drag(lite:點一下後馬上在附近再按住,founder 2026-12-06 框選文字):
+           直接走 1:1 拖曳物件(左鍵按下、手指移多少游標移多少、放開放左鍵)——
+           不放就滑 = 框選;按了馬上放 = 第二下點擊(電腦端自己湊成雙擊)。不走
+           長按 0.7s(lite 會改送右鍵)、也不進中央滾動區。弧形滾動起手不算。 */
+        {
+            extern bool ble_hid_mouse_take_tap(uint16_t x, uint16_t y);
+            if (!press_in_arc_zone &&
+                ble_hid_mouse_take_tap((uint16_t)start_point.x, (uint16_t)start_point.y))
+            {
+                dial_hold_cancel();
+                if (center_zone_pending)
+                {
+                    center_zone_pending = false;
+                    animate_scroll_ui_to(false);
+                }
+                LOG_I("[drag] tap-drag");
+                dial_drag_begin(&start_point);
+            }
+        }
         /* 右緣左拉進手寫已退役(founder 2026-07-22:改頂部 logo tap 開,
            見 status_bar_area_up_cb);edge armed 恆 false。 */
         s_edge_swipe_armed = false;

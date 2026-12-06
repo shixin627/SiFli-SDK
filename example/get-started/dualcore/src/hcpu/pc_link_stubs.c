@@ -278,6 +278,8 @@ bool mouse_air_cursor_owned(void) { return false; }
 /* 拖曳/長按的 BLE HID 觸控輔助 (ble_hid.c, excluded on PC sim) — 2026-07-16/17 dial/
    拖曳輪加的 extern,一直缺 stub;compile 段修通後 link 才曝出來,一併補齊。 */
 void ble_hid_mouse_cancel_touch(void) { }
+bool ble_hid_mouse_take_tap(uint16_t x, uint16_t y) { (void)x; (void)y; return false; }
+void ble_hid_mouse_note_tap(uint16_t x, uint16_t y) { (void)x; (void)y; }
 void ble_hid_mouse_disable_longpress(void) { }
 bool ble_hid_mouse_drag_edge_pan(uint16_t x, uint16_t y) { (void)x; (void)y; return false; }
 void ble_hid_mouse_drag_edge_pan_stop(void) { }
