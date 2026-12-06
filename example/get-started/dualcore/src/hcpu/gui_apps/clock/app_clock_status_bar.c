@@ -100,6 +100,28 @@ static lv_obj_t *s_mouse_park_tile = NULL; /* (1,2) 滑鼠入口 */
 static lv_obj_t *s_park_icon = NULL;       /* 停車位預覽圖示 */
 #ifdef APP_WATCH_LITE_OS
 static lv_obj_t *s_top_pager = NULL;       /* 上 tile 內的水平 tileview:通知 | 控制中心 */
+#ifdef APP_WATCH_LITE_OS
+/* 頁面指示點(founder 2026-12-06):通知 | 控制中心 底部兩顆點,跟著水平滑動即時換亮點。 */
+#define TOP_PAGER_PAGES 2
+static lv_obj_t *s_top_dots[TOP_PAGER_PAGES];
+static void top_dots_update(void)
+{
+    if (!s_top_pager || !lv_obj_is_valid(s_top_pager))
+        return;
+    lv_coord_t x = lv_obj_get_scroll_x(s_top_pager);
+    int cur = (x + LV_HOR_RES_MAX / 2) / LV_HOR_RES_MAX;
+    for (int i = 0; i < TOP_PAGER_PAGES; i++)
+    {
+        if (s_top_dots[i] && lv_obj_is_valid(s_top_dots[i]))
+            lv_obj_set_style_bg_opa(s_top_dots[i], i == cur ? LV_OPA_COVER : LV_OPA_40, 0);
+    }
+}
+static void top_pager_scroll_cb(lv_event_t *e)
+{
+    (void)e;
+    top_dots_update();
+}
+#endif
 #endif
 void control_center_applist_ensure(void);
 void control_center_applist_release(void);
@@ -330,7 +352,10 @@ void clock_main_mouse_mode_enter(void)
        滑鼠模式期間這張圖完全看不到,先把它的 cache 丟掉,回錶盤再重新解碼。 */
     if (gaus_dial_bg && lv_obj_is_valid(gaus_dial_bg))
         lv_obj_add_flag(gaus_dial_bg, LV_OBJ_FLAG_HIDDEN);
+#ifndef APP_WATCH_LITE_OS
+    /* lite 的觸控板底就是這張圖(lv_top_panel mouse_layer_prepare),丟了馬上又要解碼。 */
     lv_img_cache_invalidate_src(GAUS_CLOCK1_BG);
+#endif
     clock_main_heap_log("mouse-enter-blur-dropped");
     lv_top_panel_mouse_enter();
     /* 進場一律歸零位移(上一輪下拉的殘留 / 任何漏網的 SCROLL)。 */
@@ -677,6 +702,21 @@ static void app_clock_main_status_bar_event_cb(lv_event_t *event)
 #ifdef APP_WATCH_LITE_OS
         /* lite OS:下方 (1,2) 是電腦多工清單,不是滑鼠停車位。進場 = 電腦開多工
            畫面,離場 = 收掉;兩者都冪等,每次 settle 都可以呼叫。 */
+        if (on_mouse_park && pc_link_connected())
+        {
+            /* 連著電腦:下方頁 = 觸控板 + 右緣滾輪(founder 2026-12-06:要能用游標點
+               電腦多工畫面裡的 app)。tileview 回錶盤格(同步 settle 會重跑本 handler
+               做回 HOME 收尾),觸控板起來,清單原地轉成觸控板上的滾輪。沒連電腦
+               則照舊留在下方頁(配對膠囊)。 */
+            middle_layer_tileview_index = 255;
+            lv_obj_set_tile_id(obj, 1, 1, LV_ANIM_OFF);
+            lv_obj_add_flag(app_clock_main_status_bar, LV_OBJ_FLAG_HIDDEN);
+            if (gaus_dial_bg && lv_obj_is_valid(gaus_dial_bg))
+                lv_obj_add_flag(gaus_dial_bg, LV_OBJ_FLAG_HIDDEN);
+            if (pc_touchpad_show())
+                pc_tasks_overlay_open();
+            break;
+        }
         if (on_mouse_park)
             pc_tasks_page_on_enter();
         else
@@ -2119,6 +2159,28 @@ void app_clock_main_status_bar_init(lv_obj_t *par)
         clock_main_heap_log("boot:top-panel");
         control_center_layout_create(cc_tile);
         clock_main_heap_log("boot:control-center");
+
+        /* 指示點畫在上 tile 本身(tileview 的兄弟、疊在上面),不跟著頁面滑走。 */
+        lv_obj_t *dots = lv_obj_create(pages[MESSAGE_PAGE_INDEX]);
+        lv_obj_remove_style_all(dots);
+        lv_obj_set_size(dots, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(dots, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_pad_column(dots, 10, 0);
+        lv_obj_clear_flag(dots, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        for (int i = 0; i < TOP_PAGER_PAGES; i++)
+        {
+            lv_obj_t *d = lv_obj_create(dots);
+            lv_obj_remove_style_all(d);
+            lv_obj_set_size(d, 10, 10);
+            lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(d, lv_color_white(), 0);
+            lv_obj_clear_flag(d, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+            s_top_dots[i] = d;
+        }
+        lv_obj_align(dots, LV_ALIGN_BOTTOM_MID, 0, -20);
+        lv_obj_add_event_cb(s_top_pager, top_pager_scroll_cb, LV_EVENT_SCROLL, NULL);
+        lv_obj_add_event_cb(s_top_pager, top_pager_scroll_cb, LV_EVENT_VALUE_CHANGED, NULL);
+        top_dots_update();
     }
     pc_tasks_page_create(pages[MAIN_PAGE_TYPE_DOWN]);
     clock_main_heap_log("boot:pc-tasks");

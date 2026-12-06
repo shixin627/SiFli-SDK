@@ -1096,6 +1096,13 @@ void BLE_HID_Mouse_Pan_Scroll(int8_t delta)
 static void BLE_HID_Mouse_LeftPress(void)
 {
     if (ble_hid_mouse_relay_route()) { commu_send_mouse_button(0, 1); return; }
+#ifdef APP_WATCH_LITE_OS
+    {
+        /* pc_link.c: a click into the computer's multitask view closes it. */
+        extern void pc_link_pointer_pressed(void);
+        pc_link_pointer_pressed();
+    }
+#endif
     hid_mouse_state_set(1, 0, 0, 0, 0);
     mouse_report_send((uint8_t *)&hid_mouse_state, sizeof(hid_mouse_state));
 }

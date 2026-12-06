@@ -3,19 +3,24 @@
  * @brief Lite watch OS: bottom page (1,2) = the computer's open windows.
  *
  * Pulling the watch face up opens the computer's multitask view (Task View /
- * Mission Control) and lists the same windows here, in the instruction list's
- * full-page card style: one window per card (lv_left_cards.c), the background
- * takes that window's colour, and a wheel of bubbles rides the right edge.
- * Swiping the cards stops at the first and the last window (so a pull-down on
- * the first one still goes home); turning the wheel along the right edge never
- * stops — after the last window comes the first again. Tapping a card (or the
- * centre bubble) brings that window to the front on the computer; leaving the
- * page closes the multitask view again.
+ * Mission Control) and lists the same windows here as a wheel of bubbles on the
+ * right edge, on a transparent page: the frosted dial fades in behind it as the
+ * face slides away, the same as pulling down to the notifications (founder
+ * 2026-12-06: the coloured full-page cards made the hand-off to the trackpad
+ * jump). The current window's name sits at the top. Turning the wheel never
+ * stops — after the last window comes the first again; tapping the centre
+ * bubble brings that window to the front on the computer.
  *
  * The same page also slides up over the trackpad when its bottom bar is pulled
  * up (pc_tasks_overlay_pull): it is re-parented onto lv_layer_top() for as long
- * as it is up, and closing it (pull it back down from the first card, or pick a
- * window) drops back to the trackpad, not the face.
+ * as it is up. There the page takes no touches, so everything left of the
+ * right-edge band is still the trackpad — the cursor can click a window in the
+ * computer's own multitask view while the wheel picks from the same list. The
+ * header keeps naming the current window. It closes (back to the trackpad) on
+ * a pick, on a second pull-up of the bottom bar, or when a trackpad click closed
+ * the computer's view by itself. Swiping the face up onto this page while a
+ * computer is connected lands here too (pc_tasks_overlay_open): the trackpad
+ * comes up under the wheel so the cursor can click a window (founder 2026-12-06).
  */
 #include <rtthread.h>
 #include <string.h>
@@ -24,7 +29,6 @@
 #include "pc_link.h"
 #include "ui_helper.h"
 #include "lv_ext_resource_manager.h"
-#include "lv_left_cards.h"
 #include "arc_scroll.h"
 
 #ifndef M_PI
@@ -44,13 +48,11 @@
 #define WHEEL_STEP_DEG 50     /* ring angle between neighbours */
 #define WHEEL_R (LV_HOR_RES / 2 - WHEEL_D / 2 - 6)
 #define WHEEL_BAND 110        /* right-edge touch band, px in from the rim */
-#define WHEEL_LEAD_MS 450     /* after the wheel moves the cards, ignore their scroll */
 
 extern void app_clock_status_bar_return_home(void);
 
 static lv_obj_t *s_page = NULL;
-static lv_obj_t *s_cards_host = NULL; /* parent of the cards (lv_left_cards draws in it) */
-static lv_obj_t *s_pager = NULL;      /* the cards' scroller, from left_cards_show */
+static lv_obj_t *s_wheel_host = NULL; /* arc_scroll's (never scrolled) list object */
 static lv_obj_t *s_header = NULL;
 static lv_obj_t *s_empty_hint = NULL;
 static lv_obj_t *s_pair_btn = NULL;   /* no computer: white capsule, toggles pairing */
@@ -59,10 +61,9 @@ static lv_timer_t *s_pair_timer = NULL; /* while pairing: notice connect / timeo
 static bool s_active;
 
 static lv_obj_t *s_bubble[PC_TASKS_MAX];
-static int s_n;              /* windows on the cards / wheel */
+static int s_n;              /* windows on the wheel */
 static float s_wheel_pos;    /* wheel position in windows; shown modulo s_n */
 static bool s_wheel_drag;    /* a finger is turning the wheel */
-static uint32_t s_wheel_lead_tick; /* the wheel moved the cards at this tick */
 static arc_scroll_handle_t *s_arc = NULL;
 
 /* over-the-trackpad mode */
@@ -76,13 +77,14 @@ static bool s_ovl_open;  /* settled fully up */
 static bool s_ovl_drag;  /* this press is pulling the list back down */
 static bool s_ovl_drag_ok;
 static lv_coord_t s_ovl_press_y;
+static lv_timer_t *s_ovl_timer = NULL; /* open: notice a click closing the computer's view */
 
 /* -------------------------------------------------------------------------- */
 /* colours                                                                    */
 /* -------------------------------------------------------------------------- */
 
-/* The instruction list's card palette: saturated dark tones, the card module
-   darkens the bottom by itself. The same app always gets the same colour. */
+/* Bubble palette: saturated dark tones (the instruction list's card colours).
+   The same app always gets the same colour. */
 static const uint32_t s_accents[] = {
     0x3556A6, 0x6B3FA0, 0x1E6B57, 0xB5601C, 0x1F7A85,
     0xA8481E, 0x4650B5, 0x2C7A55, 0xA9801B, 0x465A78,
@@ -198,21 +200,16 @@ static void wheel_render(void)
     }
 }
 
-static bool wheel_leads(void)
+/* The header names the wheel's current window. */
+static void header_update(void)
 {
-    return s_wheel_drag || lv_tick_elaps(s_wheel_lead_tick) < WHEEL_LEAD_MS;
-}
-
-/* Move the cards to window `idx` because the wheel asked for it. Jumping across
-   the seam (last <-> first) is not animated: the cards have no seam to cross. */
-static void wheel_drive_cards(int idx)
-{
-    int cur = left_cards_current();
-    if (idx == cur)
+    if (!s_header || !lv_obj_is_valid(s_header) || s_n <= 0)
         return;
-    bool seam = (cur == s_n - 1 && idx == 0) || (cur == 0 && idx == s_n - 1);
-    s_wheel_lead_tick = lv_tick_get();
-    left_cards_scroll_to((uint8_t)idx, !seam || s_n <= 2);
+    const pc_task_t *t = pc_link_task(wheel_index(s_wheel_pos));
+    if (!t)
+        return;
+    lv_label_set_text(s_header, t->app[0] ? t->app : t->title);
+    lv_obj_clear_flag(s_header, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void arc_drag_cb(lv_coord_t delta_px, void *ctx)
@@ -223,7 +220,7 @@ static void arc_drag_cb(lv_coord_t delta_px, void *ctx)
     s_wheel_drag = true;
     s_wheel_pos += (float)delta_px / 256.0f; /* 256 px per window, see arc config */
     wheel_render();
-    wheel_drive_cards(wheel_index(s_wheel_pos));
+    header_update();
 }
 
 static lv_obj_t *arc_snap_cb(void *ctx)
@@ -231,8 +228,7 @@ static lv_obj_t *arc_snap_cb(void *ctx)
     (void)ctx;
     s_wheel_pos = floorf(s_wheel_pos + 0.5f);
     wheel_render();
-    wheel_drive_cards(wheel_index(s_wheel_pos));
-    s_wheel_lead_tick = lv_tick_get();
+    header_update();
     s_wheel_drag = false;
     return NULL; /* nothing for arc_scroll to scroll into view */
 }
@@ -259,7 +255,7 @@ static lv_obj_t *arc_tap_cb(lv_point_t p, void *ctx)
         }
         s_wheel_pos = floorf(s_wheel_pos + d + 0.5f);
         wheel_render();
-        wheel_drive_cards(i);
+        header_update();
         return NULL;
     }
     return NULL;
@@ -297,40 +293,7 @@ static void wheel_clear(void)
     }
 }
 
-/* -------------------------------------------------------------------------- */
-/* cards                                                                      */
-/* -------------------------------------------------------------------------- */
-
-static bool card_get(uint8_t idx, left_card_t *out, char *subbuf)
-{
-    (void)subbuf;
-    const pc_task_t *t = pc_link_task(idx);
-    if (!t)
-        return false;
-    memset(out, 0, sizeof(*out));
-    /* Big title = the app (short, clears the wheel); the window title goes in the
-       description block, which wraps inside the space the wheel leaves free. */
-    out->title = t->app[0] ? t->app : t->title;
-    out->sub = (t->app[0] && t->title[0] && strcmp(t->title, t->app) != 0) ? t->title : "";
-    out->accent = task_accent(t);
-    return true;
-}
-
-static void card_tap_cb(uint8_t idx)
-{
-    pick(idx);
-}
-
-/* Cards moving under the finger turn the wheel with them, continuously. */
-static void card_scroll_cb(int32_t page_x256)
-{
-    if (wheel_leads())
-        return; /* the wheel is driving the cards, not the other way round */
-    s_wheel_pos = (float)page_x256 / 256.0f;
-    wheel_render();
-}
-
-static void cards_show(int n, int start)
+static void wheel_show(int n, int start)
 {
     wheel_clear();
     s_n = n;
@@ -338,18 +301,14 @@ static void cards_show(int n, int start)
         s_bubble[i] = bubble_create(i, pc_link_task(i));
     s_wheel_pos = (float)start;
     s_wheel_drag = false;
-    s_wheel_lead_tick = lv_tick_get() - WHEEL_LEAD_MS;
-    s_pager = left_cards_show(s_cards_host, card_get, (uint8_t)n, (uint8_t)start,
-                              card_tap_cb, NULL, card_scroll_cb, NULL);
     wheel_render();
+    header_update();
     if (s_arc)
         arc_scroll_bring_to_front(s_arc);
 }
 
-static void cards_hide(void)
+static void wheel_hide(void)
 {
-    left_cards_hide();
-    s_pager = NULL;
     wheel_clear();
     s_n = 0;
 }
@@ -387,7 +346,7 @@ static void page_refresh_ex(bool keep)
 {
     if (!s_page || !lv_obj_is_valid(s_page))
         return;
-    int start = (keep && s_n > 0) ? left_cards_current() : 0;
+    int start = (keep && s_n > 0) ? wheel_index(s_wheel_pos) : 0;
 
     bool connected = pc_link_connected();
     int n = connected ? pc_link_task_count() : 0;
@@ -396,11 +355,16 @@ static void page_refresh_ex(bool keep)
     {
         const char *name = pc_link_name();
         lv_label_set_text(s_header, connected && name && name[0] ? name : "");
+        /* The pill has a fixed width: no text = no empty dark bar. */
+        if (connected && name && name[0])
+            lv_obj_clear_flag(s_header, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_add_flag(s_header, LV_OBJ_FLAG_HIDDEN);
     }
 
     if (n == 0)
     {
-        cards_hide();
+        wheel_hide();
         if (s_arc)
             arc_scroll_set_enabled(s_arc, false);
         lv_obj_clear_flag(s_empty_hint, LV_OBJ_FLAG_HIDDEN);
@@ -452,7 +416,7 @@ static void page_refresh_ex(bool keep)
     lv_obj_add_flag(s_pair_btn, LV_OBJ_FLAG_HIDDEN);
     if (start >= n)
         start = n - 1;
-    cards_show(n, start);
+    wheel_show(n, start);
     if (s_arc)
         arc_scroll_set_enabled(s_arc, true);
     lv_obj_move_foreground(s_header);
@@ -478,22 +442,25 @@ static void ovl_restore(void)
     if (!s_ovl)
         return;
     s_ovl = s_ovl_open = s_ovl_drag = false;
+    if (s_ovl_timer)
+    {
+        lv_timer_del(s_ovl_timer);
+        s_ovl_timer = NULL;
+    }
     if (!s_page || !lv_obj_is_valid(s_page))
         return;
     lv_anim_del(s_page, ovl_y_exec_cb);
-    lv_obj_clear_flag(s_page, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_bg_opa(s_page, LV_OPA_TRANSP, 0);
     if (s_home_parent && lv_obj_is_valid(s_home_parent))
     {
         lv_obj_set_parent(s_page, s_home_parent);
         lv_obj_set_y(s_page, 0);
+        page_refresh_ex(false); /* back on the first window for the next visit */
     }
     else
     {
         /* Its tile went away while it was up: don't leave it on the top layer. */
-        left_cards_hide();
         lv_obj_del(s_page);
-        s_page = s_cards_host = s_pager = s_header = s_empty_hint = NULL;
+        s_page = s_wheel_host = s_header = s_empty_hint = NULL;
         s_pair_btn = s_pair_label = NULL;
         s_arc = NULL; /* freed with its overlay */
         memset(s_bubble, 0, sizeof(s_bubble));
@@ -512,10 +479,24 @@ static void ovl_hidden_ready_cb(lv_anim_t *a)
     ovl_restore();
 }
 
+/* Open: a trackpad click into the computer's multitask view closes that view on
+   the computer; follow it (no Esc: pc_link knows the view is already gone). */
+static void ovl_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (s_ovl_open && pc_link_multitask_dismissed())
+    {
+        LOG_I("tasks over trackpad: closed by a click on the computer");
+        pc_tasks_overlay_close(true);
+    }
+}
+
 static void ovl_open_ready_cb(lv_anim_t *a)
 {
     (void)a;
     s_ovl_open = true;
+    if (!s_ovl_timer)
+        s_ovl_timer = lv_timer_create(ovl_timer_cb, 200, NULL);
 }
 
 static void ovl_animate(lv_coord_t to, lv_anim_ready_cb_t ready)
@@ -543,9 +524,11 @@ static bool ovl_begin(void)
     s_ovl_open = s_ovl_drag = false;
     lv_obj_set_parent(s_page, lv_layer_top());
     lv_obj_move_foreground(s_page);
-    lv_obj_set_style_bg_color(s_page, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(s_page, LV_OPA_COVER, 0);
-    lv_obj_add_flag(s_page, LV_OBJ_FLAG_CLICKABLE); /* own the empty space too */
+    /* lv_obj_create() leaves the page CLICKABLE: it then took every centre drag
+       and its pull-down handler slid the wheel with the finger. */
+    lv_obj_clear_flag(s_page, LV_OBJ_FLAG_CLICKABLE);
+    /* Transparent and not clickable: outside the wheel band every touch falls
+       through the top layer to the trackpad underneath. */
     lv_obj_set_y(s_page, LV_VER_RES_MAX);
     page_refresh_ex(false); /* already up to date, but back on the first window */
     return true;
@@ -567,10 +550,30 @@ void pc_tasks_overlay_close(bool anim)
     }
 }
 
+/* Straight up, no pull (the face's bottom page settled while a computer is
+   connected): the touchpad is already under it, the page is already full-screen
+   where the tile left it, so it just stays put. */
+void pc_tasks_overlay_open(void)
+{
+    if (s_ovl_open || !ovl_begin())
+        return;
+    LOG_I("tasks over trackpad: open from the face");
+    pc_tasks_page_on_enter();
+    lv_anim_del(s_page, ovl_y_exec_cb);
+    lv_obj_set_y(s_page, 0);
+    ovl_open_ready_cb(NULL);
+}
+
 void pc_tasks_overlay_pull(int up_px, int released)
 {
     if (s_ovl_open)
+    {
+        /* The bottom bar stays reachable under the wheel: pulling it up again
+           puts the list away (the computer's view with it). */
+        if (released && up_px >= OVL_OPEN_PX)
+            pc_tasks_overlay_close(true);
         return;
+    }
     if (!ovl_begin())
         return;
     if (up_px < 0)
@@ -595,7 +598,8 @@ void pc_tasks_overlay_pull(int up_px, int released)
     }
 }
 
-/* Pull the open page back down from the first card (or from the empty page) = close. */
+/* Pull-down-to-close for the full-page list. Over the trackpad the page is not
+   clickable (wheel only), so this never fires there; kept for a clickable page. */
 static void ovl_press_cb(lv_event_t *e)
 {
     if (!s_ovl_open)
@@ -611,8 +615,7 @@ static void ovl_press_cb(lv_event_t *e)
     {
         s_ovl_press_y = p.y;
         s_ovl_drag = false;
-        s_ovl_drag_ok = !s_pager || !lv_obj_is_valid(s_pager) ||
-                        lv_obj_get_scroll_y(s_pager) <= 0;
+        s_ovl_drag_ok = true;
     }
     else if (code == LV_EVENT_PRESSING)
     {
@@ -647,13 +650,12 @@ lv_obj_t *pc_tasks_page_create(lv_obj_t *tile)
     lv_obj_clear_flag(s_page, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_page, LV_OBJ_FLAG_SCROLL_CHAIN_VER);
 
-    /* Bottom of the stack: the cards (and their colour background). On the
-       first card a further downward drag chains up to the tileview = home. */
-    s_cards_host = lv_obj_create(s_page);
-    lv_obj_remove_style_all(s_cards_host);
-    lv_obj_set_size(s_cards_host, LV_HOR_RES_MAX, LV_VER_RES_MAX);
-    lv_obj_clear_flag(s_cards_host, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(s_cards_host, LV_OBJ_FLAG_EVENT_BUBBLE);
+    /* arc_scroll wants a list object; the wheel never scrolls it. */
+    s_wheel_host = lv_obj_create(s_page);
+    lv_obj_remove_style_all(s_wheel_host);
+    lv_obj_set_size(s_wheel_host, LV_HOR_RES_MAX, LV_VER_RES_MAX);
+    lv_obj_clear_flag(s_wheel_host, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_wheel_host, LV_OBJ_FLAG_EVENT_BUBBLE);
 
     s_header = lv_label_create(s_page);
     lv_obj_set_width(s_header, 260);
@@ -664,6 +666,11 @@ lv_obj_t *pc_tasks_page_create(lv_obj_t *tile)
     lv_obj_set_style_text_opa(s_header, LV_OPA_70, 0);
     lv_obj_align(s_header, LV_ALIGN_TOP_MID, 0, 34);
     lv_obj_clear_flag(s_header, LV_OBJ_FLAG_CLICKABLE);
+    /* Dim pill: reads over the frosted dial and over the trackpad alike. */
+    lv_obj_set_style_bg_color(s_header, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_header, LV_OPA_60, 0);
+    lv_obj_set_style_radius(s_header, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_ver(s_header, 6, 0);
     lv_label_set_text(s_header, "");
 
     s_empty_hint = lv_label_create(s_page);
@@ -698,7 +705,7 @@ lv_obj_t *pc_tasks_page_create(lv_obj_t *tile)
         arc_scroll_config_t cfg;
         memset(&cfg, 0, sizeof(cfg));
         cfg.parent = s_page;
-        cfg.list = s_cards_host; /* required by arc_scroll_create; drag_cb mode never scrolls it */
+        cfg.list = s_wheel_host; /* required by arc_scroll_create; drag_cb mode never scrolls it */
         cfg.slot_height_px = 256;
         cfg.slot_angle_deg = WHEEL_STEP_DEG;
         cfg.band_thickness = WHEEL_BAND;

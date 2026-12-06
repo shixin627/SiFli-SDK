@@ -29,7 +29,7 @@
 #define DBG_LVL DBG_LOG
 #include <rtdbg.h>
 
-#define PC_TOUCHPAD_IDLE_MS 15000 /* founder 2026-12-05: 15 s without touch */
+#define PC_TOUCHPAD_IDLE_MS 2000  /* founder 2026-12-06: 2 s without touch (was 15 s) */
 #define PC_HINT_IDLE_MS 5000      /* "not connected" overlay, pill never tapped */
 #define PC_HINT_FADE_MS 220
 #define PC_TIMER_PERIOD_MS 500

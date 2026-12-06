@@ -107,6 +107,24 @@ static void mouse_layer_prepare(void)
         lv_obj_clean(s_mouse_layer);
         hid_mouse_build_ui(s_mouse_layer);
     }
+#ifdef APP_WATCH_LITE_OS
+    /* lite:觸控板底不是純黑,是錶盤那張毛玻璃圖(founder 2026-12-06:「這樣才有
+       浮在錶盤上面的感覺」)。跟未連線浮層 / gaus_dial_img 同一張圖、同樣 2x,
+       放到圖層最底,觸控板 UI 疊在上面。lv_obj_clean 拆圖層時一起消失。 */
+    {
+        extern const void *clock_main_blur_img_src(void);
+        const void *src = clock_main_blur_img_src();
+        if (src)
+        {
+            lv_obj_t *frost = lv_img_create(s_mouse_layer);
+            lv_img_set_src(frost, src);
+            lv_img_set_zoom(frost, 256 * 2);
+            lv_obj_center(frost);
+            lv_obj_clear_flag(frost, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_move_background(frost);
+        }
+    }
+#endif
     /* backdrop 建在 build_ui 之後 = 圖層最後一個子物件 = 壓在觸控板 UI 之上；
        面板本身在 status_bar_bg_main 裡、又在圖層之上，夾在中間。 */
     s_backdrop = lv_obj_create(s_mouse_layer);

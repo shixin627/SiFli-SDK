@@ -318,6 +318,21 @@ void pc_link_app_switch_end(void)
     pc_link_post(PC_CMD_SW_END);
 }
 
+/* Any left button going down on the computer while its multitask view is open:
+   the view closes itself on that click (a window was clicked, or the backdrop),
+   so leaving must not send another Esc into whatever is now in front. Called
+   from the HID send path (ble_hid.c), possibly off the GUI thread: one flag. */
+void pc_link_pointer_pressed(void)
+{
+    if (s_mt_open)
+        s_mt_picked = true;
+}
+
+bool pc_link_multitask_dismissed(void)
+{
+    return s_mt_open && s_mt_picked;
+}
+
 void pc_link_multitask_exit(void)
 {
     if (!s_mt_open)

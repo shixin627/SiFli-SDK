@@ -115,6 +115,12 @@ void pc_tasks_page_on_leave(void);
 void pc_tasks_overlay_pull(int up_px, int released);
 /** Close the over-the-trackpad list (anim=false: at once). */
 void pc_tasks_overlay_close(bool anim);
+/** Open it over the trackpad at once (face swiped up onto the bottom page). */
+void pc_tasks_overlay_open(void);
+/** Left mouse button went down on the computer (ble_hid.c). */
+void pc_link_pointer_pressed(void);
+/** The computer's multitask view closed itself (a click picked a window). */
+bool pc_link_multitask_dismissed(void);
 
 #ifdef __cplusplus
 }
