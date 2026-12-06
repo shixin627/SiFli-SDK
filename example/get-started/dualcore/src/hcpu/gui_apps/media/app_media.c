@@ -685,7 +685,9 @@ static void widget_title_event_cb(lv_event_t *e)
     if (message_media_click_suppressed())
         return;
     LOG_D("Media widget title clicked");
+#ifdef APP_ID_MEDIA
     gui_app_run(APP_ID_MEDIA);
+#endif
 }
 
 lv_obj_t *lv_media_widget_builder(lv_obj_t *parent)
@@ -712,6 +714,9 @@ lv_obj_t *lv_media_widget_builder(lv_obj_t *parent)
     if (!widget)
         return NULL;
 
+#ifndef APP_WATCH_LITE_OS
+    /* 手勢(轉手腕/空中點擊)選按鍵用的框。lite OS 沒有手勢辨識,只用手指點,不建它;
+       其餘用到它的地方都先判 NULL。 */
     widget_selection_bg = lv_obj_create(widget);
     lv_obj_set_size(widget_selection_bg, 80, 80);
     lv_obj_set_style_radius(widget_selection_bg, 20, 0);
@@ -723,6 +728,7 @@ lv_obj_t *lv_media_widget_builder(lv_obj_t *parent)
     lv_obj_set_style_border_color(widget_selection_bg, lv_color_hex(0xFFFFFF),
                                   0);
     lv_obj_set_style_border_opa(widget_selection_bg, LV_OPA_50, 0);
+#endif
 
     widget_btn_prev_bg = lv_btn_create(widget);
     lv_obj_set_size(widget_btn_prev_bg, 100, 100);

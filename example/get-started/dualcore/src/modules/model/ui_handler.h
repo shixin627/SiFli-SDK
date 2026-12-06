@@ -35,7 +35,9 @@ extern "C"
 #define APP_ID_SPEECH "speech"
 #define APP_ID_WEATHER "weather"
 #define APP_ID_PHOTO "photo"
+#ifndef APP_WATCH_LITE_OS /* lite OS:沒有音樂 app,只留通知欄的媒體卡片 */
 #define APP_ID_MEDIA "media"
+#endif
 #define APP_ID_INCOMING_CALL "incoming_call"
 #define APP_ID_BATTERY "battery"
 #define APP_ID_CAMERA "camera"
