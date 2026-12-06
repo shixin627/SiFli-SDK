@@ -41,12 +41,13 @@ extern void ble_app_pc_pairing_start(void);
 /* -------------------------------------------------------------------------- */
 
 #ifdef BSP_USING_PC_SIMULATOR
-/* Sim: `pc_fake 1|2` pretends a computer is linked on conn 1 (UI only).
-   1 = plus three fake windows, 2 = nothing synced, 0 = off. */
+/* Sim: `pc_fake 1|2|3` pretends a computer is linked on conn 1 (UI only).
+   1 = plus three fake windows, 3 = seven (wheel wrap-around), 2 = nothing
+   synced, 0 = off. */
 static bool s_sim_pc;
 static void pc_fake(int argc, char **argv)
 {
-    s_sim_pc = argc > 1 && (argv[1][0] == '1' || argv[1][0] == '2');
+    s_sim_pc = argc > 1 && (argv[1][0] == '1' || argv[1][0] == '2' || argv[1][0] == '3');
     rt_kprintf("pc_fake %d\n", s_sim_pc);
     if (s_sim_pc && argv[1][0] == '1')
     {
@@ -55,6 +56,18 @@ static void pc_fake(int argc, char **argv)
                                "[\"Inbox - Outlook\",\"Outlook\"],"
                                "[\"Skaiwalk\",\"Chrome\"]]}";
         pc_link_post_tasks_json((const uint8_t *)fake, sizeof(fake) - 1);
+    }
+    if (s_sim_pc && argv[1][0] == '3')
+    {
+        static const char fake7[] = "{\"name\":\"Sim PC\",\"os\":\"win\",\"t\":["
+                                    "[\"README.md - VS Code\",\"Code\"],"
+                                    "[\"Inbox - Outlook\",\"Outlook\"],"
+                                    "[\"Skaiwalk - Pull request #42\",\"Chrome\"],"
+                                    "[\"Q4 plan.xlsx\",\"Excel\"],"
+                                    "[\"會議記錄\",\"印象筆記\"],"
+                                    "[\"Terminal\",\"Windows Terminal\"],"
+                                    "[\"Spotify Premium\",\"Spotify\"]]}";
+        pc_link_post_tasks_json((const uint8_t *)fake7, sizeof(fake7) - 1);
     }
 }
 MSH_CMD_EXPORT(pc_fake, sim: fake a connected computer);
