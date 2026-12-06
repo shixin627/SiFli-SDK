@@ -12,10 +12,11 @@ import shutil
 # Get the directory where this script is located
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# Default board (sf32lb563w, dev machines). release_gui.py passes --board to
-# select the production chip (sf32lb563 = sf32lb56-watch). The build output dir
-# is named build_<board>_hcpu, so the board picks which bins we package.
-DEFAULT_BOARD = "sf32lb56w-watch"
+# Default board = sf32lb56-watch (sf32lb563 production chip), the same default
+# as _watch_build.cmd and release_gui.py. Pass --board sf32lb56w-watch for the
+# older sf32lb563w dev board. The build output dir is named build_<board>_hcpu,
+# so the board picks which bins we package.
+DEFAULT_BOARD = "sf32lb56-watch"
 
 # Define paths relative to script directory
 SYS_DIR = os.path.join(SCRIPT_DIR, "watchOS", "sys")
