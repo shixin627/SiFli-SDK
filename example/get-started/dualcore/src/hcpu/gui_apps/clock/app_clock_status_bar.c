@@ -1579,32 +1579,6 @@ static void settings_btn_event_cb(lv_event_t *e)
     gui_app_run(APP_ID_SETTING);
     animate_to_home_from_notification_center();
 }
-
-/* 「配對電腦」:快速廣播讓電腦藍牙設定看得到「Skaiwalk Air」;提示 60 秒後收掉
-   (廣播本身照 backoff 慢下來,電腦連上後兩條連線並存)。 */
-static lv_obj_t *s_pair_hint = NULL;
-static lv_timer_t *s_pair_hint_timer = NULL;
-static void pair_hint_timer_cb(lv_timer_t *t)
-{
-    (void)t;
-    if (s_pair_hint && lv_obj_is_valid(s_pair_hint))
-        lv_obj_add_flag(s_pair_hint, LV_OBJ_FLAG_HIDDEN);
-    lv_timer_del(s_pair_hint_timer);
-    s_pair_hint_timer = NULL;
-}
-static void pair_pc_btn_event_cb(lv_event_t *e)
-{
-    (void)e;
-    pc_link_pair_start();
-    if (s_pair_hint && lv_obj_is_valid(s_pair_hint))
-    {
-        lv_obj_clear_flag(s_pair_hint, LV_OBJ_FLAG_HIDDEN);
-        if (s_pair_hint_timer)
-            lv_timer_reset(s_pair_hint_timer);
-        else
-            s_pair_hint_timer = lv_timer_create(pair_hint_timer_cb, 60000, NULL);
-    }
-}
 #endif
 
 static lv_obj_t *control_center_window;
@@ -1721,7 +1695,8 @@ lv_obj_t *control_center_layout_create(lv_obj_t *parent)
 #endif
 
 #ifdef APP_WATCH_LITE_OS
-    /* lite OS:第二列 = 設定 + 配對電腦(App 只剩 QR / 設定,不需要網格)。 */
+    /* lite OS:第二列只剩設定(App 只剩 QR / 設定,不需要網格)。配對電腦改由碰錶盤
+       的「電腦未連線」浮層提供(pc_touchpad.c),這裡不再重複一顆。 */
     {
         lv_obj_t *row2 = lv_obj_create(control_center_window);
         lv_obj_set_size(row2, LV_HOR_RES, 120);
@@ -1731,23 +1706,7 @@ lv_obj_t *control_center_layout_create(lv_obj_t *parent)
         lv_obj_align_to(row2, cc_row, LV_ALIGN_OUT_BOTTOM_MID, 0, 4);
         lv_obj_t *settings_btn = common_image_button(row2, IMG_SETTINGS, 100, 100,
                                                      settings_btn_event_cb);
-        lv_obj_align(settings_btn, LV_ALIGN_TOP_MID, -56, 0);
-        lv_obj_t *pair_btn = common_image_button(row2, &mouse_mode_icon, 100, 100,
-                                                 pair_pc_btn_event_cb);
-        lv_obj_align(pair_btn, LV_ALIGN_TOP_MID, 56, 0);
-
-        s_pair_hint = lv_label_create(control_center_window);
-        lv_obj_set_width(s_pair_hint, 320);
-        lv_label_set_long_mode(s_pair_hint, LV_LABEL_LONG_WRAP);
-        lv_obj_set_style_text_align(s_pair_hint, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_font(s_pair_hint,
-                                   LV_EXT_FONT_GET(get_system_font_size(-1)), 0);
-        lv_obj_set_style_text_color(s_pair_hint, lv_color_hex(0xAAAAAA), 0);
-        lv_label_set_text(s_pair_hint,
-                          LV_EXT_STR_GET_BY_KEY(pc_pairing,
-                                                "Pairing... add Skaiwalk Air in your computer's Bluetooth settings"));
-        lv_obj_align_to(s_pair_hint, row2, LV_ALIGN_OUT_BOTTOM_MID, 0, 0);
-        lv_obj_add_flag(s_pair_hint, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(settings_btn, LV_ALIGN_TOP_MID, 0, 0);
     }
 #endif
 

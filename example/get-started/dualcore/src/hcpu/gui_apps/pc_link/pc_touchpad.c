@@ -8,8 +8,12 @@
  * at the computer. It drops back to the face after PC_TOUCHPAD_IDLE_MS without a
  * touch, on a pull-down from the top edge, or when the computer goes away.
  *
- * Without a computer the touch shows a short "not connected" hint over the frosted
- * dial instead (the trackpad would otherwise drive the phone).
+ * Without a computer the touch shows "not connected" over the frosted dial with a
+ * "Pair Computer" pill right there (the trackpad would otherwise drive the phone):
+ * one tap starts pairing advertising, a second stops it. While pairing one line
+ * says what to do on the computer. Once the pill has been tapped the overlay never
+ * drops back to the face on its own (founder 2026-12-06): it stays until a tap
+ * outside the pill, and a computer connecting goes straight into the touchpad.
  */
 #include <rtthread.h>
 #include <string.h>
@@ -26,7 +30,7 @@
 #include <rtdbg.h>
 
 #define PC_TOUCHPAD_IDLE_MS 15000 /* founder 2026-12-05: 15 s without touch */
-#define PC_HINT_IDLE_MS 3000      /* "not connected" hint */
+#define PC_HINT_IDLE_MS 5000      /* "not connected" overlay, pill never tapped */
 #define PC_HINT_FADE_MS 220
 #define PC_TIMER_PERIOD_MS 500
 
@@ -47,13 +51,17 @@ static bool s_mouse_on; /* we put the watch in mouse mode */
 static lv_obj_t *s_layer = NULL;
 static lv_obj_t *s_bg = NULL;
 static lv_obj_t *s_title = NULL;
-static lv_obj_t *s_hint = NULL;
+static lv_obj_t *s_hint = NULL;      /* "add Skaiwalk Air on the computer", pairing only */
+static lv_obj_t *s_pair_btn = NULL;  /* white capsule, toggles pairing */
+static lv_obj_t *s_pair_label = NULL;
+static bool s_ui_pairing; /* pairing state the overlay last drew */
+static bool s_pair_used;  /* pill tapped since the overlay came up: no idle-out */
 static bool s_hint_on;
 static uint32_t s_hint_tick;
 static lv_opa_t s_fade_v;
 
 /* -------------------------------------------------------------------------- */
-/* hint overlay                                                               */
+/* hint overlay                                                             */
 /* -------------------------------------------------------------------------- */
 
 /* Fade item by item. Object-level lv_obj_set_style_opa() on this full-screen
@@ -69,7 +77,9 @@ static void fade_apply(int32_t v)
     lv_obj_set_style_bg_opa(s_layer, (lv_opa_t)v, 0);
     lv_obj_set_style_img_opa(s_bg, (lv_opa_t)v, 0);
     lv_obj_set_style_text_opa(s_title, (lv_opa_t)(v * LV_OPA_70 / 255), 0);
-    lv_obj_set_style_text_opa(s_hint, (lv_opa_t)(v * LV_OPA_50 / 255), 0);
+    lv_obj_set_style_text_opa(s_hint, (lv_opa_t)v, 0);
+    lv_obj_set_style_bg_opa(s_pair_btn, (lv_opa_t)v, 0);
+    lv_obj_set_style_text_opa(s_pair_label, (lv_opa_t)v, 0);
 }
 
 static void fade_exec_cb(void *obj, int32_t v)
@@ -104,16 +114,37 @@ static void fade(bool in)
     lv_anim_start(&a);
 }
 
+/* Button text + the pairing line for the current pairing state. The pill never
+   moves: shifting it up to make room for the line (as the computer page does)
+   put a second tap on the old spot just below it, onto the backdrop, whose tap
+   closes the overlay — "Stop Pairing" dropped the user back on the face. */
+static void pair_ui_refresh(void)
+{
+    if (!s_pair_btn || !lv_obj_is_valid(s_pair_btn))
+        return;
+    bool pairing = pc_link_pairing();
+    s_ui_pairing = pairing;
+    lv_label_set_text(s_pair_label,
+                      pairing ? LV_EXT_STR_GET_BY_KEY(pc_pair_stop, "Stop Pairing")
+                              : LV_EXT_STR_GET_BY_KEY(pc_pair, "Pair Computer"));
+    if (pairing)
+        lv_obj_clear_flag(s_hint, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(s_hint, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void hint_show(void)
 {
     s_hint_tick = lv_tick_get();
     if (s_hint_on || !s_layer || !lv_obj_is_valid(s_layer))
         return;
     s_hint_on = true;
+    s_pair_used = false;
     /* The face may have swapped its blur image since we were built. */
     const void *src = clock_main_blur_img_src();
     if (src && lv_img_get_src(s_bg) != src)
         lv_img_set_src(s_bg, src);
+    pair_ui_refresh();
     lv_obj_clear_flag(s_layer, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_layer);
     clock_main_status_bar_to_front(); /* edge zones stay on top: pages reachable */
@@ -133,6 +164,17 @@ static void layer_event_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) == LV_EVENT_SHORT_CLICKED)
         hint_hide();
+}
+
+static void pair_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    if (pc_link_pairing())
+        pc_link_pair_stop();
+    else
+        pc_link_pair_start();
+    s_pair_used = true;
+    pair_ui_refresh();
 }
 
 /* -------------------------------------------------------------------------- */
@@ -174,8 +216,29 @@ static void mouse_exit(void)
 static void timer_cb(lv_timer_t *t)
 {
     (void)t;
-    if (s_hint_on && lv_tick_elaps(s_hint_tick) >= PC_HINT_IDLE_MS)
-        hint_hide();
+    if (s_hint_on)
+    {
+        /* A computer showing up (a fresh pairing, or a bonded one reconnecting
+           the moment advertising speeds up) = straight into the touchpad, never
+           back to the bare face. Otherwise the overlay only idles out when the
+           pill was never tapped and nothing is pairing. */
+        bool pairing = pc_link_pairing();
+        if (pc_link_connected())
+        {
+            hint_hide();
+            mouse_enter();
+        }
+        else if (pairing || s_pair_used)
+        {
+            s_hint_tick = lv_tick_get();
+            if (s_ui_pairing != pairing)
+                pair_ui_refresh(); /* pairing timed out: pill back to "Pair" */
+        }
+        else if (lv_tick_elaps(s_hint_tick) >= PC_HINT_IDLE_MS)
+        {
+            hint_hide();
+        }
+    }
 
     if (s_mouse_on)
     {
@@ -261,17 +324,40 @@ void pc_touchpad_attach(lv_obj_t *face_container)
     lv_label_set_long_mode(s_title, LV_LABEL_LONG_DOT);
     lv_label_set_text(s_title, LV_EXT_STR_GET_BY_KEY(pc_not_connected,
                                                      "Computer not connected"));
-    lv_obj_align(s_title, LV_ALIGN_CENTER, 0, -20);
+
+    /* Same capsule as the computer page's pair button (pc_tasks_page.c). */
+    s_pair_btn = lv_obj_create(s_layer);
+    lv_obj_remove_style_all(s_pair_btn);
+    lv_obj_set_size(s_pair_btn, LV_SIZE_CONTENT, 76);
+    lv_obj_set_style_min_width(s_pair_btn, 220, 0);
+    lv_obj_set_style_pad_hor(s_pair_btn, 40, 0);
+    lv_obj_set_style_radius(s_pair_btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(s_pair_btn, lv_color_white(), 0);
+    lv_obj_set_style_bg_color(s_pair_btn, lv_color_hex(0xC7C7CC), LV_STATE_PRESSED);
+    lv_obj_clear_flag(s_pair_btn, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_pair_btn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_pair_btn, pair_btn_cb, LV_EVENT_SHORT_CLICKED, NULL);
+    s_pair_label = lv_label_create(s_pair_btn);
+    lv_obj_set_style_text_font(s_pair_label, LV_EXT_FONT_GET(get_system_font_size(0)), 0);
+    lv_obj_set_style_text_color(s_pair_label, lv_color_black(), 0);
+    lv_obj_center(s_pair_label);
 
     s_hint = lv_label_create(s_layer);
     lv_obj_set_style_text_font(s_hint, LV_EXT_FONT_GET(get_system_font_size(-1)), 0);
-    lv_obj_set_style_text_color(s_hint, lv_color_white(), 0);
+    lv_obj_set_style_text_color(s_hint, lv_color_hex(0x8E8E93), 0);
     lv_obj_set_width(s_hint, 320);
     lv_obj_set_style_text_align(s_hint, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(s_hint, LV_LABEL_LONG_WRAP);
-    lv_label_set_text(s_hint, LV_EXT_STR_GET_BY_KEY(pc_pair_hint,
-                                                    "Control Center > Pair Computer"));
-    lv_obj_align(s_hint, LV_ALIGN_CENTER, 0, 30);
+    lv_label_set_text(s_hint, LV_EXT_STR_GET_BY_KEY(pc_pairing,
+                                                    "Pairing... add Skaiwalk Air in your "
+                                                    "computer's Bluetooth settings"));
+    /* Fixed layout: title, pill, and the pairing line under the pill. */
+    lv_obj_align(s_title, LV_ALIGN_CENTER, 0, -80);
+    lv_obj_align(s_pair_btn, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_update_layout(s_layer);
+    lv_obj_align_to(s_hint, s_pair_btn, LV_ALIGN_OUT_BOTTOM_MID, 0, 18);
+    lv_obj_add_flag(s_hint, LV_OBJ_FLAG_HIDDEN);
+    pair_ui_refresh();
 
     fade_apply(LV_OPA_TRANSP);
 
@@ -300,5 +386,5 @@ void pc_touchpad_detach(void)
         lv_anim_del(s_layer, fade_exec_cb);
         lv_obj_del(s_layer);
     }
-    s_layer = s_bg = s_title = s_hint = NULL;
+    s_layer = s_bg = s_title = s_hint = s_pair_btn = s_pair_label = NULL;
 }
