@@ -2125,6 +2125,7 @@ void app_clock_main_status_bar_init(lv_obj_t *par)
     lv_obj_set_tile_id(app_clock_main_status_bar, 1, 1, false);
     lv_obj_add_flag(app_clock_main_status_bar, LV_OBJ_FLAG_HIDDEN);
 
+#ifndef APP_WATCH_LITE_OS /* lite OS:沒有 actions 清單、也沒有左頁 session 列表 —— 兩者都不建 */
     /* actions 資料層 + 浮層 bar(lv_layer_top)。左頁的 actions 區段從這份資料
        匯出(instruction_list_export_*),所以要在 session 列表之前建好。 */
     extern lv_obj_t *lv_instruction_list_layout_create(lv_obj_t * parent);
@@ -2138,6 +2139,7 @@ void app_clock_main_status_bar_init(lv_obj_t *par)
     extern lv_obj_t *lv_session_pager_create(lv_obj_t * parent);
     lv_session_pager_create(pages[MAIN_PAGE_TYPE_RIGHT]);
     clock_main_heap_log("boot:session-pager");
+#endif
 
 #ifdef APP_WATCH_LITE_OS
     /* lite OS(founder 2026-12-05):上 tile 擴充成水平 tileview ——

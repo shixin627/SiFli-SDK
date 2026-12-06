@@ -67,6 +67,12 @@ static void instruction_list_try_open(void)
     char category = s_open_category;
     bool opened;
     if (!s_open_requested || s_open_changing) return;
+#ifdef APP_WATCH_LITE_OS
+    /* lite OS never builds the list UI: drop the request instead of retrying forever,
+       which would hold apply_pending_instruction_batch() off every later phone push. */
+    s_open_requested = false;
+    return;
+#endif
     s_open_changing = true;
     if (wanted == LIST_OPEN_DEVICE_DRAWER) opened = instruction_list_layout_open_drawer();
     else if (wanted == LIST_OPEN_VOICE) opened = instruction_list_layout_open_voice();

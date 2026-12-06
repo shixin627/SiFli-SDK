@@ -1330,6 +1330,7 @@ void instruction_list_set_voice_transcript(const char *text)
 
 void set_indicator_dots_visible(bool visible)
 {
+    if (p_instruction_list_layout == NULL) return; /* lite OS never builds the list UI */
     if (is_indicator_dots_visible == visible)
         return;
     is_indicator_dots_visible = visible;
@@ -1788,15 +1789,11 @@ bool get_is_open_instruction_list_ai(void)
 
 /* Show / hide the global persistent input bar (lv_layer_top). Called per page by
    app_clock (watch face + instruction_list show it; message / control-center hide
-   it) and by device_pager for the mouse page (R2). No-ops until the bar exists. */
+   it) and by device_pager for the mouse page (R2). No-ops until the bar exists
+   (lite OS never creates it). */
 void instruction_list_bar_set_visible(bool visible)
 {
     if (!s_global_bar_layer || !lv_obj_is_valid(s_global_bar_layer)) return;
-#ifdef APP_WATCH_LITE_OS
-    /* Lite OS has no action list: the bar layer (and the left/right reveal edge
-       overlays it hosts) never comes up. */
-    visible = false;
-#endif
     if (visible)
     {
         lv_obj_clear_flag(s_global_bar_layer, LV_OBJ_FLAG_HIDDEN);
@@ -4092,6 +4089,9 @@ bool instruction_list_open_lift_input_view(const char *device_id)
         return true;
     if (!p_instruction_list_layout)
     {
+#ifdef APP_WATCH_LITE_OS
+        return false; /* lite OS has no action list: never build it lazily either */
+#endif
         extern lv_obj_t *lv_instruction_list_layout_create(lv_obj_t * parent);
         lv_instruction_list_layout_create(lv_scr_act());
         if (!p_instruction_list_layout)
@@ -4369,6 +4369,9 @@ bool instruction_list_prepare_single_device(const char *device_id)
         return false;
     if (!p_instruction_list_layout)
     {
+#ifdef APP_WATCH_LITE_OS
+        return false; /* lite OS has no action list: never build it lazily either */
+#endif
         extern lv_obj_t *lv_instruction_list_layout_create(lv_obj_t * parent);
         lv_instruction_list_layout_create(lv_scr_act());
         if (!p_instruction_list_layout)
@@ -5761,6 +5764,7 @@ void animate_open_ai_widget(void)
 
 bool instruction_list_layout_open_voice(void)
 {
+    if (p_instruction_list_layout == NULL) return false; /* lite OS never builds the list UI */
     extern bool get_bluetooth_connection_status(void);
     extern void instruction_list_cancel_open(void);
     if (!get_bluetooth_connection_status()) {
@@ -5952,6 +5956,7 @@ static void lmic_close_shrink_cb(lv_anim_t *a)
 
 void close_ai_widget(void)
 {
+    if (p_instruction_list_layout == NULL) return; /* lite OS never builds the list UI */
     extern void clear_skai_widget_ai_reply(void);
     /* A scroll collapses just the box (keep the list up); every other close path
        slides the whole list out. Consume the one-shot flag FIRST so it can't leak
@@ -6183,6 +6188,7 @@ void instruction_list_layout_close_now(void)
 
 void tap_on_ai_widget(void)
 {
+    if (p_instruction_list_layout == NULL) return; /* lite OS never builds the list UI */
     /* No Bluetooth gate (matches the right device_pager skaibar): the box opens
        on a single tap regardless of connection. The v2t start below is guarded
        to real hardware, so no phone just means no transcript — the box still
@@ -6965,6 +6971,7 @@ static void list_item_click_event_cb(lv_event_t *evt)
 /** ADR-0020:左頁 actions 區段的點擊入口。 */
 void instruction_list_activate_index(uint8_t i)
 {
+    if (p_instruction_list_layout == NULL) return; /* lite OS never builds the list UI */
     LOG_W("[act] index=%u cnt=%u", (unsigned)i, (unsigned)list_item_count);
     if (i >= list_item_count)
         return;
@@ -7870,7 +7877,7 @@ static void scroll_center_item(lv_obj_t *list, uint16_t target);
 
 static void reset_list_internal(void)
 {
-    if (p_instruction_list_layout->list == NULL)
+    if (p_instruction_list_layout == NULL || p_instruction_list_layout->list == NULL)
     {
         return;
     }
@@ -9200,7 +9207,8 @@ bool instruction_list_layout_prepare(const char *focused_id)
     bool built = false;
     s_prepared_focus = focused_id;
     s_prepared_started = false;
-    if (!instruction_list_is_visible() && !s_preparing_open) return true; /* Model only. */
+    if (p_instruction_list_layout == NULL ||
+        (!instruction_list_is_visible() && !s_preparing_open)) return true; /* Model only. */
     if (s_list_sliding_out || left_cards_busy() ||
         (!s_preparing_open && (instruction_list_ui_is_released() || is_user_touching_screen())) ||
         !lv_obj_is_valid(p_instruction_list_layout->list)) return false;
@@ -9339,7 +9347,8 @@ void instruction_list_layout_publish(const char *focused_id)
     }
     if (!instruction_list_reapply_view_filter())
         refresh_custom_instructions();
-    if (s_preparing_view || instruction_list_is_visible())
+    if (p_instruction_list_layout != NULL && /* lite OS never builds the list UI */
+        (s_preparing_view || instruction_list_is_visible()))
         lv_obj_update_layout(p_instruction_list_layout->p_instruction_list_bg);
     s_publishing_focus = previous_focus;
 }
