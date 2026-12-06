@@ -19,6 +19,12 @@
 - 反過來,lite 專用的程式只在 lite 編:`gui_apps/pc_link/` 整個目錄 `depend = APP_WATCH_LITE_OS`,
   `hcpu/SConscript` 在非 lite 移除 `ble_pc_link_svc.c`,其餘呼叫點用 `#ifdef` 包起來 ——
   完整版不多一條 thread / 一個 GATT 服務,也不因 lite 專用宣告而編不過。
+- instruction list / session pager 在 lite **完全不編**(`app_layout/SConscript` 移除
+  `instruction_list.c`、`lv_instruction_list_layout.c`、`lv_session_pager.c`,約 15k 行,
+  main.bin -142 KB)。錶盤、滑鼠核心、BLE parser、語音路徑仍會呼叫的入口由
+  `pc_link/instruction_list_stubs.c` 一律回「沒有清單」:手機 actions 推送與桌面 session 清單
+  在入口丟棄(手機推送不等 ack,不會重送),conv state 一律交給聊天室。`lv_left_cards.c`
+  保留,多工頁用它畫卡。
 
 ### 2. 錶盤四邊
 
@@ -26,7 +32,7 @@
 |---|---|---|
 | 上拉 (1,0) | 通知欄 | 內層橫向 tileview:左 = 通知、右 = 控制中心 |
 | 右 (2,1) | 控制中心 | 不可達 |
-| 左 (0,1) | instruction / session 列表 | 不可達,instruction bar 強制隱藏 |
+| 左 (0,1) | instruction / session 列表 | 不可達,兩個模組都不編 |
 | 下 (1,2) | 設備頁 | 電腦 multitask 視窗列表 (`pc_tasks_page.c`) |
 
 HOME tile 的 dir 收成 TOP|BOTTOM。進入下方頁時,電腦打開 multitask 檢視
@@ -85,6 +91,13 @@ HOME tile 的 dir 收成 TOP|BOTTOM。進入下方頁時,電腦打開 multitask 
     「配對電腦」走同一個 `pc_link_pair_start`。
   - 有連、清單空 = 只一行「請在電腦開啟 Skaiwalk 桌面 app」(原本另有「No windows synced
     yet」標題疊在上面,拿掉)。
+  - 有視窗 = 套 instruction list 的整頁卡片模板(founder 2026-12-06):一個視窗一張
+    `lv_left_cards` 卡,大標題 = app 名、說明 = 視窗標題,底色依 app 名雜湊挑 instruction list
+    的同一組色板(同 app 永遠同色),翻頁時背景跟著換色。右緣是泡泡輪盤(app 首字 + 同色,
+    與圓屏同心,中央最大、往上下縮小變淡):卡片翻頁時輪盤連續跟轉;在右緣弧帶
+    (`arc_scroll` detached 模式)上下撥 = **無限循環**,最後一個之後接回第一個,跨首尾那一下
+    卡片不做動畫。卡片本身的上下滑仍有頭有尾,第一張再往下拉 = 回錶盤(觸控板上的 overlay
+    則是收回觸控板)。點卡 / 點中央泡泡 = 切到那個視窗,點旁邊的泡泡 = 轉到它。
   這張浮層**不能用物件級 `lv_obj_set_style_opa()`**:LVGL 8.3 會走 simple layer 中介圖層,
   這塊硬體不支援,第一次在真機上畫出來就當機(2026-12-05);改逐項 bg/img/text opa。
 - 長按:lite 不 arm「長按 + 搖晃開滑鼠 app」,否則放開被擋、觸控板叫不出來(2026-12-05 真機)。
