@@ -46,6 +46,9 @@ typedef enum
 /** conn_idx of the computer link, 0xFF when no computer is connected. */
 uint8_t pc_link_conn_idx(void);
 bool pc_link_connected(void);
+/** Any thread: the OS on the other end of @p conn_idx — picks the multitask /
+ *  app-switch shortcuts (Win+Tab, Alt+Tab vs Ctrl+Up, Cmd+Tab). */
+void pc_link_set_peer_os(uint8_t conn_idx, pc_os_t os);
 /** Point HID reports at the computer (direct BLE HID, no phone relay).
  *  Returns false when no computer is connected. */
 bool pc_link_select_hid_target(void);

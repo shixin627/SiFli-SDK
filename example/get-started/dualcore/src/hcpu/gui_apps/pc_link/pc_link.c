@@ -204,7 +204,22 @@ static void key_tap(uint8_t usage)
 static rt_mq_t s_mq = RT_NULL;
 static volatile bool s_mt_open;   /* we opened the multitask view */
 static volatile bool s_mt_picked; /* a window was picked while it was open */
-static pc_os_t s_os = PC_OS_WINDOWS;
+/* Per link: the BLE task reads the peer's Device Information (macOS answers
+   "Apple Inc.", Windows has none) — see ble_pc_link_svc.c. Byte-sized, so the
+   worker reads it without a lock. */
+static volatile uint8_t s_peer_os[8];
+
+void pc_link_set_peer_os(uint8_t conn_idx, pc_os_t os)
+{
+    if (conn_idx < sizeof(s_peer_os))
+        s_peer_os[conn_idx] = (uint8_t)os;
+}
+
+static pc_os_t pc_link_os(void)
+{
+    uint8_t idx = pc_link_conn_idx();
+    return idx < sizeof(s_peer_os) ? (pc_os_t)s_peer_os[idx] : PC_OS_WINDOWS;
+}
 static uint8_t s_sw_mod;          /* worker: modifier held by the app switcher */
 static bool s_sw_active;          /* GUI: an app-switch drag is in progress */
 
@@ -226,8 +241,8 @@ static void pc_link_worker(void *param)
             /* TODO(stage 2): a Windows Precision Touchpad descriptor would let
                us stream a real three-finger swipe that follows the finger;
                until then the system shortcut opens the same view. */
-            if (s_os == PC_OS_MAC)
-                BLE_HID_Keyboard_Combo(HID_USAGE_LCTRL, HID_USAGE_UP);
+            if (pc_link_os() == PC_OS_MAC)
+                BLE_HID_Keyboard_Combo(HID_USAGE_LCTRL, HID_USAGE_UP); /* Mission Control */
             else
                 BLE_HID_Keyboard_Combo(HID_USAGE_LGUI, HID_USAGE_TAB);
         }
@@ -237,7 +252,7 @@ static void pc_link_worker(void *param)
         }
         else if (cmd == PC_CMD_SW_BEGIN)
         {
-            s_sw_mod = (s_os == PC_OS_MAC) ? HID_USAGE_LGUI : HID_USAGE_LALT;
+            s_sw_mod = (pc_link_os() == PC_OS_MAC) ? HID_USAGE_LGUI : HID_USAGE_LALT;
             BLE_HID_Keyboard_Key(s_sw_mod, true);
             rt_thread_mdelay(HID_KEY_GAP_MS);
             key_tap(HID_USAGE_TAB);
@@ -352,10 +367,11 @@ static void pc_link_set_tasks_json(const char *json)
     }
     copy_str(s_name, sizeof(s_name), cJSON_GetObjectItem(root, "name"));
     {
+        /* The desktop app knows its own OS for sure; it overrides the guess. */
         cJSON *os = cJSON_GetObjectItem(root, "os");
-        s_os = (cJSON_IsString(os) && strcmp(os->valuestring, "mac") == 0)
-                   ? PC_OS_MAC
-                   : PC_OS_WINDOWS;
+        if (cJSON_IsString(os))
+            pc_link_set_peer_os(pc_link_conn_idx(),
+                                strcmp(os->valuestring, "mac") == 0 ? PC_OS_MAC : PC_OS_WINDOWS);
     }
     s_task_count = 0;
     cJSON *row = NULL;

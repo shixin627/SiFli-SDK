@@ -155,6 +155,109 @@ bool ble_pc_link_send(const char *json)
     return ret == value.len;
 }
 
+/* -------------------------------------------------------------------------- */
+/* computer OS — read the peer's Device Information manufacturer name           */
+/* -------------------------------------------------------------------------- */
+/* The multitask shortcut differs per OS (Win+Tab vs Mission Control) and a Mac
+   has no desktop app to say what it is. A Mac's GATT server exposes Device
+   Information with manufacturer "Apple Inc."; a Windows host exposes no DIS.
+   So on every encrypted link the watch reads it: found + Apple = macOS,
+   anything else = Windows. One lookup at a time (the BLE task serialises
+   them; a second link that encrypts mid-lookup is simply not checked). */
+static struct
+{
+    uint8_t conn;       /* 0xFF = idle */
+    uint16_t start, end;
+    uint16_t value_hdl; /* manufacturer name value */
+    uint16_t remote;    /* sibles_register_remote_svc handle (index, may be 0) */
+    bool registered;
+} s_dis = {.conn = 0xFF};
+
+extern bool ble_app_link_is_phone(uint8_t conn_idx);
+
+static int dis_gattc_handler(uint16_t event_id, uint8_t *data, uint16_t len);
+
+static void dis_done(void)
+{
+    if (s_dis.registered)
+        sibles_unregister_remote_svc(s_dis.conn, s_dis.start, s_dis.end, dis_gattc_handler);
+    rt_memset(&s_dis, 0, sizeof(s_dis));
+    s_dis.conn = 0xFF;
+}
+
+static int dis_gattc_handler(uint16_t event_id, uint8_t *data, uint16_t len)
+{
+    (void)len;
+    if (event_id == SIBLES_REGISTER_REMOTE_SVC_RSP)
+    {
+        sibles_register_remote_svc_rsp_t *rsp = (sibles_register_remote_svc_rsp_t *)data;
+        sibles_read_remote_value_req_t req = {.read_type = SIBLES_READ, .handle = s_dis.value_hdl};
+        if (rsp->status != HL_ERR_NO_ERROR ||
+            sibles_read_remote_value(s_dis.remote, rsp->conn_idx, &req) != 0)
+            dis_done();
+    }
+    else if (event_id == SIBLES_READ_REMOTE_VALUE_RSP)
+    {
+        sibles_read_remote_value_rsp_t *rsp = (sibles_read_remote_value_rsp_t *)data;
+        if (rsp->handle != s_dis.value_hdl)
+            return 0;
+        bool apple = rsp->length >= 5 && rt_memcmp(rsp->value, "Apple", 5) == 0;
+        LOG_I("conn %d manufacturer '%.*s' -> %s", rsp->conn_idx, (int)rsp->length, rsp->value,
+              apple ? "mac" : "windows");
+        pc_link_set_peer_os(rsp->conn_idx, apple ? PC_OS_MAC : PC_OS_WINDOWS);
+        dis_done();
+    }
+    return 0;
+}
+
+static void dis_on_search_rsp(sibles_svc_search_rsp_t *rsp)
+{
+    uint16_t svc_uuid = ATT_SVC_DEVICE_INFO;
+    if (rsp->conn_idx != s_dis.conn || rsp->search_svc_len != ATT_UUID_16_LEN ||
+            rt_memcmp(rsp->search_uuid, &svc_uuid, ATT_UUID_16_LEN) != 0)
+        return; /* someone else's search */
+    if (rsp->result != HL_ERR_NO_ERROR || rsp->svc == NULL)
+    {
+        LOG_I("conn %d has no Device Information -> windows", rsp->conn_idx);
+        pc_link_set_peer_os(rsp->conn_idx, PC_OS_WINDOWS);
+        dis_done();
+        return;
+    }
+
+    uint16_t manuf_uuid = ATT_CHAR_MANUF_NAME;
+    sibles_svc_search_char_t *chara = (sibles_svc_search_char_t *)rsp->svc->att_db;
+    for (uint32_t i = 0; i < rsp->svc->char_count; i++)
+    {
+        if (chara->uuid_len == ATT_UUID_16_LEN && rt_memcmp(chara->uuid, &manuf_uuid, ATT_UUID_16_LEN) == 0)
+            s_dis.value_hdl = chara->pointer_hdl;
+        chara = (sibles_svc_search_char_t *)((uint8_t *)chara + sizeof(sibles_svc_search_char_t) +
+                                             chara->desc_count * sizeof(struct sibles_disc_char_desc_ind));
+    }
+    if (s_dis.value_hdl == 0)
+    {
+        dis_done();
+        return;
+    }
+    s_dis.start = rsp->svc->hdl_start;
+    s_dis.end = rsp->svc->hdl_end;
+    s_dis.remote = sibles_register_remote_svc(rsp->conn_idx, s_dis.start, s_dis.end, dis_gattc_handler);
+    if (s_dis.remote == SIBLES_ERROR_REMOTE_HANDLE)
+        dis_done();
+    else
+        s_dis.registered = true;
+}
+
+static void dis_start(uint8_t conn_idx)
+{
+    /* The phone is not a computer; its OS never picks a shortcut. */
+    if (s_dis.conn != 0xFF || ble_app_link_is_phone(conn_idx))
+        return;
+    uint16_t svc_uuid = ATT_SVC_DEVICE_INFO;
+    s_dis.conn = conn_idx;
+    if (sibles_search_service(conn_idx, ATT_UUID_16_LEN, (uint8_t *)&svc_uuid) != 0)
+        dis_done();
+}
+
 /* Connection events for this service only. */
 static int ble_pc_link_svc_event_handler(uint16_t event_id, uint8_t *data, uint16_t len,
                                          uint32_t context)
@@ -163,9 +266,13 @@ static int ble_pc_link_svc_event_handler(uint16_t event_id, uint8_t *data, uint1
     (void)context;
     switch (event_id)
     {
-#ifdef BLE_SVC_CHG_ENABLE
+    case SIBLES_SEARCH_SVC_RSP:
+        dis_on_search_rsp((sibles_svc_search_rsp_t *)data);
+        break;
     case BLE_GAP_ENCRYPT_IND:
     {
+        dis_start(((ble_gap_encrypt_ind_t *)data)->conn_idx);
+#ifdef BLE_SVC_CHG_ENABLE
         /* A bonded computer caches our GATT table and never re-reads it, so a
            watch flashed with this service stays invisible to the desktop app.
            Announce just this service's range on every encrypted link: clients
@@ -175,12 +282,15 @@ static int ble_pc_link_svc_event_handler(uint16_t event_id, uint8_t *data, uint1
         if (g_pc_link_hdl)
             sibles_send_svc_changed_ind(ind->conn_idx, sibles_get_gatt_handle(g_pc_link_hdl, 0),
                                         sibles_get_gatt_handle(g_pc_link_hdl, PC_LINK_ATT_NB - 1));
+#endif
         break;
     }
-#endif
     case BLE_GAP_DISCONNECTED_IND:
     {
         ble_gap_disconnected_ind_t *ind = (ble_gap_disconnected_ind_t *)data;
+        if (ind->conn_idx == s_dis.conn)
+            dis_done();
+        pc_link_set_peer_os(ind->conn_idx, PC_OS_WINDOWS);
         if (ind->conn_idx == s_pc_link_conn)
             s_pc_link_conn = 0xFF; /* the desktop app's link is gone */
         break;
