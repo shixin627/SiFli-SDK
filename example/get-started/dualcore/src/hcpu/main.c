@@ -416,6 +416,9 @@ static uint8_t *ble_app_get_cbk(uint8_t conn_idx, uint8_t idx, uint16_t *len)
 
 /* 最後一次寫 SkaiLink 自家服務的連線(= 手機;電腦不寫這個服務)。 */
 static volatile uint8_t s_custom_rx_conn = 0xFF;
+/* 每條連線各自的 RX CCCD 訂閱狀態(bit = conn_idx)。lite 雙連線時電腦也看得到這個服務,
+   它寫一次「取消訂閱」不能被當成手機斷線(會清掉媒體卡、connected_to_phone 變 false)。 */
+static volatile uint8_t s_rx_sub_mask = 0;
 
 static uint8_t ble_app_set_cbk(uint8_t conn_idx, sibles_set_cbk_t *para)
 {
@@ -431,7 +434,16 @@ static uint8_t ble_app_set_cbk(uint8_t conn_idx, sibles_set_cbk_t *para)
     case BLE_APP_RX_CCCD:
     {
         bool subscribed = *(para->value) == 1;
-        LOG_I("BLE_APP_RX_CCCD %d,%d", *(para->value), subscribed);
+        uint8_t bit = conn_idx < 8 ? (uint8_t)(1u << conn_idx) : 0;
+        if (subscribed)
+            s_rx_sub_mask |= bit;
+        else
+            s_rx_sub_mask &= (uint8_t)~bit;
+        LOG_I("BLE_APP_RX_CCCD conn %d val %d mask 0x%02x", conn_idx, *(para->value),
+              s_rx_sub_mask);
+        /* 還有別條連線(手機)訂閱著 = 這次只是另一條(電腦)取消,手機的鏈路不受影響。 */
+        if (!subscribed && s_rx_sub_mask != 0)
+            break;
         SkaiWatchSys.connected_to_phone = subscribed;
         instruction_list_link_changed(subscribed);
         notification_reply_link(subscribed);
@@ -1835,14 +1847,18 @@ void ble_app_entry(void *param)
             ble_hid_service_init(&env->hid_data);
 
             skaiwalk_ble_service_init();
-#ifdef APP_WATCH_LITE_OS
-            ble_pc_link_svc_init();
-#endif
             audio_profile_service_init();
 #ifdef USING_BLE_SERIAL
             ble_serial_tran_init();
 #endif
             ble_bass_init(bass_app_callback, g_bass_app_bas_lvl);
+#ifdef APP_WATCH_LITE_OS
+            /* 一定要最後註冊:GATT handle 依註冊順序配發。插在中間會讓後面的音訊/電量
+               服務整段位移,手機沿用完整版快取的 handle 寫音訊 CCCD 被拒(status 3),
+               Android app 的重試卡住寫入佇列,歌名/尋找手錶全送不到。放最後 = lite 的
+               前段 handle 與完整版一致,service changed 只需宣告這一段。 */
+            ble_pc_link_svc_init();
+#endif
 
             adv_backoff_init();
             env->is_power_on = 1;
@@ -2098,7 +2114,10 @@ int ble_app_event_handler(uint16_t event_id, uint8_t *data, uint16_t len,
     {
         ble_gap_disconnected_ind_t *ind = (ble_gap_disconnected_ind_t *)data;
         if (ind->conn_idx < 8)
+        {
             s_link_mask &= (uint8_t)~(1u << ind->conn_idx);
+            s_rx_sub_mask &= (uint8_t)~(1u << ind->conn_idx);
+        }
         bool was_phone = (phone_device_idx == ind->conn_idx);
         skaiwalk_disconnected_ind(ind);
         if (!s_second_link_allowed || was_phone)
