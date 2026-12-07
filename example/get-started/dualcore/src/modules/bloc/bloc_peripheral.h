@@ -218,6 +218,15 @@ extern "C"
     extern bool get_enable_tap_and_hold(void);
     extern void set_enable_tap_and_hold(bool enable);
 
+#ifdef APP_WATCH_LITE_OS
+    /* lite OS: the accelerometer stream (LCPU timer -> IPC -> HCPU motion
+       thread) runs only while some feature reads it, instead of every screen-on.
+       Each reader owns one bit; the stream is on while any bit is set and the
+       screen is awake. */
+#define IMU_DEMAND_MOUSE (1u << 0) /* mouse mode: air mouse, dial, handwriting, web control */
+    void peripheral_imu_demand_set(uint8_t who, bool on);
+#endif
+
 #ifdef SOC_BF0_LCPU
 
     void set_imu_data_collection(bool enable);

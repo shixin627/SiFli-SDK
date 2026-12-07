@@ -634,6 +634,11 @@ void app_control_set_mouse_mode(bool flag)
 {
 	commu_web_control_active(flag); /* Covers hosted, standalone, pause and resume. */
 	isMouseMode = flag;
+#ifdef APP_WATCH_LITE_OS
+	/* Air mouse / dial / handwriting / web control all read the IMU only in
+	   mouse mode - it is the one reader of the accel stream lite keeps. */
+	peripheral_imu_demand_set(IMU_DEMAND_MOUSE, flag);
+#endif
 }
 /* Game */
 static bool _isGameMode = false;

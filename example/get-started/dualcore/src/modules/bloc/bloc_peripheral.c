@@ -251,6 +251,29 @@ static void subscribe_accelerometer_sensor(bool status) { send_subscribe_event(S
 static void subscribe_hr_sensor(bool status)            { send_subscribe_event(SUBSCRIBE_HR, status); }
 static void subscribe_ppg_signal(bool status)           { send_subscribe_event(SUBSCRIBE_PPG, status); }
 
+#if defined(APP_WATCH_LITE_OS) && !defined(SOC_BF0_LCPU)
+/* Readers of the accelerometer stream (IMU_DEMAND_* bits). The HCPU has ONE
+   accel subscription shared by everyone (accelerometer_subscribe is a no-op
+   when already on, one unsubscribe drops it), so the demand is arbitrated here
+   instead of each reader subscribing on its own. GUI thread writes it; the
+   peripheral task does the actual (un)subscribe, same as every other caller. */
+static volatile uint8_t s_imu_demand = 0;
+
+void peripheral_imu_demand_set(uint8_t who, bool on)
+{
+    uint8_t before = s_imu_demand;
+    uint8_t after = on ? (uint8_t)(before | who) : (uint8_t)(before & ~who);
+    s_imu_demand = after;
+    /* Screen off: HCPU_SUSPEND already dropped the stream and HCPU_RESUME
+       re-subscribes from s_imu_demand, so only act while awake. */
+    if ((before != 0) != (after != 0) &&
+        SkaiWatchSys.sys_power_status == SYS_POWER_STATUS_ON)
+    {
+        send_subscribe_event(SUBSCRIBE_ACCELEROMETER, after != 0);
+    }
+}
+#endif
+
 static bool motor_on = false;
 static rt_timer_t motor_on_timer = NULL;
 static void set_motor_off(void *param)
@@ -576,7 +599,15 @@ static void peripheral_task_entry(void *parameter)
             {
                 watch_sys_sync.sync_api_lock(SkaiWatchSys.motion_control_lock);
                 // rt_thread_mdelay(50);
+    #ifdef APP_WATCH_LITE_OS
+                /* lite: no gesture recognition / arm control reading it at
+                   screen-on - stream only while a reader wants it (mouse mode,
+                   see peripheral_imu_demand_set). */
+                if (s_imu_demand != 0)
+                    accelerometer_subscribe();
+    #else
                 accelerometer_subscribe();
+    #endif
                 // rt_thread_mdelay(60);
                 // 防止正在測量時被打斷
     #ifndef APP_WATCH_LITE_OS
