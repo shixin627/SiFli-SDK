@@ -702,6 +702,7 @@ static int battery_set(int argc, char *argv[])
     int pct = atoi(argv[1]);
     if (pct < 0)   pct = 0;
     if (pct > 100) pct = 100;
+    SkaiWatchSys.battery_level_value = (uint8_t)pct; /* as watch_system_client does */
     lvgl_msg_t msg = { 0 };
     msg.type = LVGL_MSG_TYPE_BATTERY_LEVEL;
     msg.data.battery_level = (uint8_t)pct;
@@ -738,6 +739,8 @@ static int charge_set(int argc, char *argv[])
         return -1;
     }
     bool on = atoi(argv[1]) != 0;
+    /* The face header's charging lane reads the model, like on real hw. */
+    SkaiWatchSys.charger_status = on ? InCharging : NoCharge;
     lvgl_msg_t msg = { 0 };
     msg.type = LVGL_MSG_TYPE_CHARGE_STATUS;
     msg.data.charge_status = on;

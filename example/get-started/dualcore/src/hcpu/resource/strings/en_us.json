@@ -226,5 +226,7 @@
   "pc_pairing": "Pairing... add Skaiwalk Air in your computer's Bluetooth settings",
   "pc_computer": "Computer",
   "pc_app": "App",
-  "settings_short": "Settings"
+  "settings_short": "Settings",
+  "charging": "Charging",
+  "charge_full": "Charged"
 }

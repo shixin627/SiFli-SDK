@@ -306,6 +306,11 @@ static void process_lvgl_message(lvgl_msg_t *msg)
         {
             lvgl_msg_handler.handle_battery_percentage(msg->data.battery_level);
         }
+        {
+            /* lite OS: the face header's charging lane shows the % (no-op elsewhere). */
+            extern void dial_header_charge_refresh(void);
+            dial_header_charge_refresh();
+        }
         // trigger_activity();
         break;
 
@@ -314,6 +319,10 @@ static void process_lvgl_message(lvgl_msg_t *msg)
         {
             lvgl_msg_handler.handle_charge_status(&msg->data.charge_status);
             // trigger_activity();
+        }
+        {
+            extern void dial_header_charge_refresh(void);
+            dial_header_charge_refresh();
         }
         break;
 
