@@ -88,8 +88,8 @@ function Send-Cmd([char]$c) {
 }
 function Show($tag, $s) {
     $ms = { param($u) '{0:0.00}' -f ($u * 1.25) }
-    '{0,-12} pc={1} interval={2}ms lat={3} max={4}ms upd={5} | mouse={6} imu={7} demand={8} | phase={9} stroke={10} runs={11} | moves={12} sent={13} txfull={14}' -f `
-        $tag, $s.pc, (& $ms $s.iv), $s.lat, (& $ms $s.max), $s.upd, $s.mm, $s.imu, $s.dem, $s.ph, $s.st, $s.runs, $s.mv, $s.tx, $s.full
+    '{0,-12} pc={1} interval={2}ms lat={3} max={4}ms upd={5} | mouse={6} imu={7} demand={8} | runs={9} moves={10} txfull={11} | phone={12} interval={13}ms lat={14} perf={15} tx={16}B rx={17}B' -f `
+        $tag, $s.pc, (& $ms $s.iv), $s.lat, (& $ms $s.max), $s.upd, $s.mm, $s.imu, $s.dem, $s.runs, $s.mv, $s.full, $s.p, (& $ms $s.piv), $s.plat, $s.perf, $s.ptx, $s.prx
 }
 
 $fails = New-Object System.Collections.Generic.List[string]
@@ -110,6 +110,9 @@ function Invoke-Run($label) {
     } while ($s.runs -eq $before.runs -and (Get-Date) -lt $deadline)
     $cur = [CurSampler]::Stop()
     Show "$label after" $s
+    $secs = [Math]::Max(0.1, ([CurSampler]::Sw.Elapsed.TotalMilliseconds - $t0) / 1000)
+    '  phone link during the run: tx {0} B, rx {1} B ({2:0} B/s), interval {3:0.00} ms, perf {4}' -f `
+        ($s.ptx - $before.ptx), ($s.prx - $before.prx), (($s.ptx - $before.ptx + $s.prx - $before.prx) / $secs), ($s.piv * 1.25), $s.perf
     Check ($s.runs -gt $before.runs) 'run finished'
     Check $seenMouse 'touchpad (mouse mode) opened'
     Check $seenImu 'accelerometer subscribed while in the touchpad'
@@ -144,6 +147,13 @@ function Invoke-Run($label) {
 $s = Get-State
 Show 'now' $s
 if ($Steps -eq 'status') { $svc.Dispose(); $dev.Dispose(); return }
+# Right after a watch reboot the computer link is up before the watch has told
+# it apart from the phone (pc=-1); a run started then would begin late.
+$deadline = (Get-Date).AddSeconds(30)
+while ($s.pc -lt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500; $s = Get-State }
+if ($s.pc -lt 0) { throw 'the watch does not see a computer link' }
+Show 'ready' $s
+if ($false) { $svc.Dispose(); $dev.Dispose(); return }
 
 if ($s.mm -eq 1) { Send-Cmd 'x'; Start-Sleep -Milliseconds 1500; $s = Get-State; Show 'reset' $s }
 'idle (watch face, screen on):'

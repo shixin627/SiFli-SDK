@@ -42,6 +42,8 @@ extern uint16_t ble_app_link_interval(uint8_t conn_idx);
 extern bool ble_app_link_param_info(uint8_t conn_idx, uint16_t *intv, uint16_t *lat,
                                     uint16_t *intv_max, uint8_t *updates);
 extern bool accel_service_subscribed(void);
+extern void ble_app_phone_link_info(uint8_t *idx, uint16_t *intv, uint16_t *lat, uint8_t *perf,
+                                    uint32_t *tx_bytes, uint32_t *rx_bytes);
 extern uint8_t peripheral_imu_demand_get(void);
 
 typedef enum { TPB_WAIT, TPB_OPEN, TPB_AFTER_OPEN, TPB_STROKE, TPB_GAP, TPB_DONE } tpb_phase_t;
@@ -209,7 +211,11 @@ int tp_bench_status(char *buf, int cap)
         (void)ble_app_link_param_info(idx, &iv, &lat, &mx, &upd);
     uint32_t c, s, f;
     ble_hid_mouse_move_stats(&c, &s, &f);
-    return rt_snprintf(buf, cap,
+    uint8_t p_idx, p_perf;
+    uint16_t p_iv, p_lat;
+    uint32_t p_tx, p_rx;
+    ble_app_phone_link_info(&p_idx, &p_iv, &p_lat, &p_perf, &p_tx, &p_rx);
+    int n = rt_snprintf(buf, cap,
                        "{\"pc\":%d,\"iv\":%d,\"lat\":%d,\"max\":%d,\"upd\":%d,\"mm\":%d,"
                        "\"imu\":%d,\"dem\":%d,\"ph\":%d,\"st\":%d,\"runs\":%d,"
                        "\"mv\":%lu,\"tx\":%lu,\"full\":%lu,\"lmv\":%lu,\"ltx\":%lu,\"lfull\":%lu}",
@@ -218,6 +224,15 @@ int tp_bench_status(char *buf, int cap)
                        s_stroke, s_runs, (unsigned long)c, (unsigned long)s, (unsigned long)f,
                        (unsigned long)s_last_mv, (unsigned long)s_last_tx,
                        (unsigned long)s_last_full);
+    if (n > 0 && n < cap)
+    {
+        n--; /* overwrite the closing brace */
+        n += rt_snprintf(buf + n, cap - n,
+                         ",\"p\":%d,\"piv\":%d,\"plat\":%d,\"perf\":%d,\"ptx\":%lu,\"prx\":%lu}",
+                         p_idx == 0xFF ? -1 : p_idx, p_iv, p_lat, p_perf, (unsigned long)p_tx,
+                         (unsigned long)p_rx);
+    }
+    return n;
 }
 
 /* GUI thread, after the display/indev exist (build_home_view). */

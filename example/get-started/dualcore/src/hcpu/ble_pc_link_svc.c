@@ -168,11 +168,11 @@ static struct attm_desc_128 tp_diag_att_db[] = {
                           PERM(UUID_LEN, UUID_128) | PERM(RI, ENABLE), 16},
     [TP_DIAG_RD_CHAR] = {SERIAL_UUID_16(ATT_DECL_CHARACTERISTIC), PERM(RD, ENABLE), 0, 0},
     [TP_DIAG_RD_VALUE] = {PC_LINK_UUID(0x22), PERM(RD, ENABLE),
-                          PERM(UUID_LEN, UUID_128) | PERM(RI, ENABLE), 256},
+                          PERM(UUID_LEN, UUID_128) | PERM(RI, ENABLE), 400},
 };
 static uint8_t g_tp_diag_uuid[ATT_UUID_128_LEN] = PC_LINK_UUID(0x20);
 static sibles_hdl g_tp_diag_hdl;
-static char s_tp_diag_buf[256];
+static char s_tp_diag_buf[400];
 
 static uint8_t *tp_diag_get_cbk(uint8_t conn_idx, uint8_t idx, uint16_t *len)
 {
