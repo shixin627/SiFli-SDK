@@ -218,5 +218,15 @@
   "call_connecting": "接聽中...",
   "call_answer_failed": "接聽失敗，請用手機接聽",
   "call_hangup_failed": "掛斷失敗，請用手機操作",
-  "timer_times_up": "時間到"
+  "timer_times_up": "時間到",
+  "pc_touchpad": "觸控板",
+  "pc_not_connected": "電腦未連線",
+  "pc_pair": "配對電腦",
+  "pc_pair_stop": "停止配對",
+  "pc_pairing": "配對中…請在電腦的藍牙設定新增「Skaiwalk Air」",
+  "pc_computer": "電腦",
+  "pc_app": "App",
+  "settings_short": "設定",
+  "charging": "充電中",
+  "charge_full": "已充飽"
 }

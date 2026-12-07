@@ -98,11 +98,13 @@ extern bool pause_sleep_cause_of_imu_reson(void);
  */
 static bool gesture_collection_in_progress(void)
 {
+#ifdef APP_ID_GESTURE
   gui_runing_app_t *cur = app_schedule_get_active();
   if (cur != RT_NULL && strcmp(cur->id, APP_ID_GESTURE) == 0)
   {
     return true;
   }
+#endif
   return pause_sleep_cause_of_imu_reson();
 }
 #if ENABLE_VIRTUAL_TOUCH
@@ -380,6 +382,15 @@ static void gesture_event_handler_hcpu(rt_uint32_t recv_set)
   rt_tick_t current_time = rt_tick_get();
   print_gesture_event(recv_set);
   skai_trail(TR_GESTURE, (uint16_t)recv_set, gesture_event_name(recv_set));
+#ifdef APP_WATCH_LITE_OS
+  /* Lite OS: only wrist pronation (pull the notification panel) and the wrist
+     back gesture. The LCPU PPG tap path still reports press/tap/release; drop
+     them here so a stray tap can't click or unlock anything. */
+  if (recv_set != GESTURE_EVENT_BACK && recv_set != GESTURE_EVENT_WRIST_PRONATION)
+  {
+    return;
+  }
+#endif
   switch (recv_set)
   {
   // 偵測到手指按下，視為press

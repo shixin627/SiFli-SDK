@@ -50,6 +50,8 @@ void lv_top_panel_refresh_devices(void);
 
 /** 舊 pager 時代的入口，現為 no-op（通知列表中央卡拖曳仍呼叫）。 */
 void lv_top_panel_set_hor_enabled(bool enabled);
+/** lite OS: the horizontal notifications | control-center pager in the top tile. */
+void lv_top_panel_set_hpager(lv_obj_t *pager);
 
 /** 下拉退出時，滑鼠圖層整層跟著手指往下位移（0 = 原位，466 = 完全推出畫面下方）。
     非滑鼠模式 no-op。 */

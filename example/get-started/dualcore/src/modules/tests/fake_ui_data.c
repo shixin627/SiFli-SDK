@@ -702,6 +702,7 @@ static int battery_set(int argc, char *argv[])
     int pct = atoi(argv[1]);
     if (pct < 0)   pct = 0;
     if (pct > 100) pct = 100;
+    SkaiWatchSys.battery_level_value = (uint8_t)pct; /* as watch_system_client does */
     lvgl_msg_t msg = { 0 };
     msg.type = LVGL_MSG_TYPE_BATTERY_LEVEL;
     msg.data.battery_level = (uint8_t)pct;
@@ -738,6 +739,8 @@ static int charge_set(int argc, char *argv[])
         return -1;
     }
     bool on = atoi(argv[1]) != 0;
+    /* The face header's charging lane reads the model, like on real hw. */
+    SkaiWatchSys.charger_status = on ? InCharging : NoCharge;
     lvgl_msg_t msg = { 0 };
     msg.type = LVGL_MSG_TYPE_CHARGE_STATUS;
     msg.data.charge_status = on;
@@ -1054,3 +1057,20 @@ static int sim_slide(int argc, char *argv[])
     return 0;
 }
 MSH_CMD_EXPORT(sim_slide, sim_slide [tx] - freeze the left overlay at translate_x (sim));
+
+/* 模擬手機推送 0x46 媒體標題(走 media_title_defer_to_gui,跟真機同一條路)。
+   用法:media_fake 歌名 [歌手];media_fake 不帶參數 = 清掉(停止播放)。 */
+static int media_fake(int argc, char *argv[])
+{
+    extern void media_title_defer_to_gui(const uint8_t *payload, uint16_t length);
+    char json[160];
+    if (argc < 2)
+        rt_snprintf(json, sizeof(json), "{\"title\":\"\"}");
+    else
+        rt_snprintf(json, sizeof(json), "{\"title\":\"%s\",\"artist\":\"%s\"}", argv[1],
+                    argc > 2 ? argv[2] : "");
+    media_title_defer_to_gui((const uint8_t *)json, (uint16_t)strlen(json));
+    rt_kprintf("media_fake -> %s\n", json);
+    return 0;
+}
+MSH_CMD_EXPORT(media_fake, media_fake [title] [artist] - inject phone media title (0x46));

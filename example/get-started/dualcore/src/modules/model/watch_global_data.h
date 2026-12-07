@@ -10,10 +10,17 @@ extern "C"
 #include "share_prefs.h"
 #include "watch_sys_service.h"
 #include "bsp_board.h"
+#include <rtconfig.h> /* APP_WATCH_LITE_OS picks VERSION_MAJOR */
 
+#ifdef APP_WATCH_LITE_OS
+/* lite OS 大版本號 = 0,一眼分得出 lite 與完整版(founder 2026-12-05)。
+ * project/hcpu/update_info.py 依 build 的 rtconfig.h 選這兩行之一。 */
+#define VERSION_MAJOR 0
+#else
 #define VERSION_MAJOR 1
+#endif
 #define VERSION_MINOR 1
-#define VERSION_REVISION 179
+#define VERSION_REVISION 184
 #define VERSION_DEV 1
 
 #define MAX_GESTURE_SAMPLES 76
@@ -650,6 +657,7 @@ __attribute__((packed)) SkaiWatchSysType_t;
         WATCH_PREFS_KEY_DISMISSED_NOTIFICATIONS, /* bloc_notification ring */
         WATCH_PREFS_KEY_BATTERY_SOC, /* last known battery %, see below */
         WATCH_PREFS_KEY_AI_PROVIDERS, /* bound AI platforms, see watch_ai_providers_get */
+        WATCH_PREFS_KEY_INPUT_PREFS,  /* pointer/scroll feel, see watch_input_prefs_get */
         WATCH_PREFS_NUM_KEYS, // This is used to get the number of fields in the
                               // enum
     } watch_prefs_key;
@@ -725,6 +733,28 @@ __attribute__((packed)) SkaiWatchSysType_t;
 #define WATCH_AI_PROVIDER_ALL     (WATCH_AI_PROVIDER_CHATGPT | WATCH_AI_PROVIDER_CLAUDE | WATCH_AI_PROVIDER_GEMINI)
     extern uint8_t watch_ai_providers_get(void);
     extern void watch_ai_providers_set(uint8_t mask);
+
+    /* 觸控板/飛鼠/滾輪手感(SKAI_LINK KEY_INPUT_PREFS 0x35,手機 slider)。百分比 100 = 原本
+       寫死的手感;idle_s = 觸控板閒置幾秒回錶盤(lite OS)。set 會 clamp、只在值改變時排一次
+       非同步存檔,可從 BLE parse thread 呼叫;get 讀 byte 欄位,任何 thread 都可讀。 */
+#define WATCH_INPUT_PCT_MIN        20
+#define WATCH_INPUT_PCT_MAX        250
+#define WATCH_INPUT_PCT_DEFAULT    100
+#define WATCH_INPUT_IDLE_S_MIN     1
+#define WATCH_INPUT_IDLE_S_MAX     30
+#define WATCH_INPUT_IDLE_S_DEFAULT 2
+    typedef struct
+    {
+        uint8_t air_pct;    /* 飛鼠游標 */
+        uint8_t pad_pct;    /* 觸控板游標(含拖曳) */
+        uint8_t scroll_pct; /* 滾輪環 */
+        uint8_t idle_s;     /* 觸控板閒置回錶盤秒數 */
+    } watch_input_prefs_t;
+    extern const watch_input_prefs_t *watch_input_prefs_get(void);
+    extern void watch_input_prefs_set(const watch_input_prefs_t *p);
+    /* v * pct / 100,捨去的小數存在 *rem 帶到下一次 —— 低靈敏度慢慢滑也不會被截成 0。
+       每個輸出來源(每軸)各自一個 rem。 */
+    extern int watch_input_scale(int v, int pct, int *rem);
 
     extern SkaiWatchSysType_t SkaiWatchSys;
     extern WatchPrefs_t WatchPrefs;

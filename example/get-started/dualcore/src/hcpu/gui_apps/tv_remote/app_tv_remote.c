@@ -48,7 +48,7 @@
 /*********************
  *      DEFINES
  *********************/
-/* Skaiwalk UI tokens (references/tokens.md). The watch codebase has no central
+/* UI tokens. The watch codebase has no central
    token module yet, so the values are named here and used through these names —
    never as bare literals at the callsite. */
 #define TV_COL_BG            lv_color_hex(0x000000) /* systemBg     */
@@ -132,7 +132,7 @@ static void tv_send_repeat(const char *verb)
 /*********************
  *   STATUS LINE
  *********************/
-/* Colour is never the sole indicator (Skaiwalk UI §1.4): the dot and the text
+/* Colour is never the sole indicator: the dot and the text
    always change together, and the text is the authoritative one. */
 static void tv_status_render(void)
 {
@@ -229,7 +229,7 @@ static const char *dpad_verb_at(lv_point_t p, int *out_dir)
     return TV_DIR_VERB[dir];
 }
 
-/* Press feedback (Skaiwalk UI §3.1): the pressed element brightens for
+/* Press feedback: the pressed element brightens for
    motionFast then returns. No scale animation — on the ring the pressed area is
    a wedge, not an object, so brightening the arrow reads more clearly than
    scaling the whole pad. */
@@ -325,8 +325,8 @@ static lv_obj_t *tv_round_btn(lv_obj_t *parent, const char *symbol, int r,
     lv_obj_set_style_pad_all(btn, 0, 0);
     lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-    /* Pressed state: nest colour, no ripple (Skaiwalk UI §3.1 forbids Material
-       ripple). LVGL applies this for the press duration on its own. */
+    /* Pressed state: nest colour, no Material
+       ripple. LVGL applies this for the press duration on its own. */
     lv_obj_set_style_bg_color(btn, TV_COL_SURFACE_NEST, LV_STATE_PRESSED);
     lv_obj_add_event_cb(btn, btn_event_cb, LV_EVENT_CLICKED, (void *)verb);
     lv_obj_add_event_cb(btn, btn_event_cb, LV_EVENT_LONG_PRESSED_REPEAT,

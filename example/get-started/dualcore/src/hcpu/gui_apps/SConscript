@@ -68,8 +68,16 @@ if GetDepend('PKG_USING_LITTLEVGL2RTT'):
 	pc_skip = ('gesture', 'skai', 'recorder', 'camera',
 	           'incoming_call', 'media', 'exercise', 'game') \
 	          if GetDepend('BSP_USING_PC_SIMULATOR') else ()
+	# Lite watch OS: only QR code + Settings stay as apps. The kept dirs are
+	# system pieces (watch face, notifications, incoming call, media sync,
+	# battery/charging, onboarding, HID mouse core, layouts, skai SDK).
+	lite_skip = ('ai_chat', 'alarm', 'calculator', 'camera', 'exercise',
+	             'file_browser', 'flashlight', 'game', 'photo',
+	             'recorder', 'skaiapp', 'skaijs', 'sleep',
+	             'timer', 'tv_remote', 'weather') \
+	            if GetDepend('APP_WATCH_LITE_OS') else ()
 	for d in list:
-	    if d in pc_skip:
+	    if d in pc_skip or d in lite_skip:
 	        continue
 	    path = os.path.join(cwd, d)
 	    if os.path.isfile(os.path.join(path, 'SConscript')):

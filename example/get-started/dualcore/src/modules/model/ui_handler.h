@@ -35,9 +35,13 @@ extern "C"
 #define APP_ID_SPEECH "speech"
 #define APP_ID_WEATHER "weather"
 #define APP_ID_PHOTO "photo"
+#ifndef APP_WATCH_LITE_OS /* lite OS:沒有音樂 app,只留通知欄的媒體卡片 */
 #define APP_ID_MEDIA "media"
+#endif
 #define APP_ID_INCOMING_CALL "incoming_call"
+#ifndef APP_WATCH_LITE_OS /* lite OS:充電改由錶盤上方 header 顯示,不註冊充電 app */
 #define APP_ID_BATTERY "battery"
+#endif
 #define APP_ID_CAMERA "camera"
 // #define APP_ID_SLEEP "sleep"   /* Sleep UI app removed; sleep data still uploaded via commu_send_sleep_data() */
 // ----- Todo
@@ -50,7 +54,9 @@ extern "C"
     #define APP_ID_SKAIJS "skaijs"
 #endif
 // ----- Dev
+#ifndef APP_WATCH_LITE_OS /* lite OS:沒有手勢辨識執行緒,手勢 app 沒有作用 */
 #define APP_ID_GESTURE "gesture"
+#endif
 #define APP_ID_GAME_DINOSAUR "game_dinosaur"
 #if !kReleaseMode
 #define APP_ID_FILE_BROWSER "file_browser"
@@ -97,6 +103,8 @@ extern "C"
         LVGL_MSG_TYPE_TV_STATE_RAW,
         /* 手機分頁清單(0x2c)下行:同上單槽 raw,GUI 端 phone_tabs_apply_pending()。 */
         LVGL_MSG_TYPE_PHONE_TABS_RAW,
+        /* 電腦視窗清單(桌面 app 經 PC-link GATT 寫入):單槽 raw,GUI 端 pc_link_apply_pending_tasks()。 */
+        LVGL_MSG_TYPE_PC_TASKS_RAW,
         /* 語音 AI logo 結果(0x2b)下行:同上單槽 raw,GUI 端 voice_ai_result_apply_pending()。 */
         LVGL_MSG_TYPE_VOICE_AI_RESULT_RAW,
         /* 語音 AI logo 按住時的修改指示逐字稿:單槽,GUI 端 voice_ai_logo_apply_instruction()。 */

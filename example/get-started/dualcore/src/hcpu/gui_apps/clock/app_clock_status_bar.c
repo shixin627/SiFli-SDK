@@ -29,6 +29,9 @@
 #include "ble_hid.h"
 #include "lv_ext_resource_manager.h"
 #include "lv_top_panel.h"
+#ifdef APP_WATCH_LITE_OS
+#include "pc_link.h"
+#endif
 
 extern void refresh_connected_device_label(void);
 #ifndef _MSC_VER
@@ -95,6 +98,31 @@ static lv_obj_t *app_clock_main_status_bar_down;
    頂部的 header(hid_mouse 自建),點它開那台的媒體控制頁,不能左右翻台。 */
 static lv_obj_t *s_mouse_park_tile = NULL; /* (1,2) 滑鼠入口 */
 static lv_obj_t *s_park_icon = NULL;       /* 停車位預覽圖示 */
+#ifdef APP_WATCH_LITE_OS
+static lv_obj_t *s_top_pager = NULL;       /* 上 tile 內的水平 tileview:通知 | 控制中心 */
+#ifdef APP_WATCH_LITE_OS
+/* 頁面指示點(founder 2026-12-06):通知 | 控制中心 底部兩顆點,跟著水平滑動即時換亮點。 */
+#define TOP_PAGER_PAGES 2
+static lv_obj_t *s_top_dots[TOP_PAGER_PAGES];
+static void top_dots_update(void)
+{
+    if (!s_top_pager || !lv_obj_is_valid(s_top_pager))
+        return;
+    lv_coord_t x = lv_obj_get_scroll_x(s_top_pager);
+    int cur = (x + LV_HOR_RES_MAX / 2) / LV_HOR_RES_MAX;
+    for (int i = 0; i < TOP_PAGER_PAGES; i++)
+    {
+        if (s_top_dots[i] && lv_obj_is_valid(s_top_dots[i]))
+            lv_obj_set_style_bg_opa(s_top_dots[i], i == cur ? LV_OPA_COVER : LV_OPA_40, 0);
+    }
+}
+static void top_pager_scroll_cb(lv_event_t *e)
+{
+    (void)e;
+    top_dots_update();
+}
+#endif
+#endif
 void control_center_applist_ensure(void);
 void control_center_applist_release(void);
 static lv_obj_t *app_clock_ai_status_bar;
@@ -139,6 +167,22 @@ static lv_obj_t *dev_change_gaus_img = NULL;
 static void set_clock_main_status_opa(uint8_t opa, bool mask);
 static void set_dev_change_gaus_opa(uint8_t opa);
 lv_obj_t *control_center_layout_create(lv_obj_t *parent);
+#ifdef APP_WATCH_LITE_OS
+/* 下方 (1,2) 是電腦多工清單,只在電腦連著時才有意義;沒連時錶盤中央
+   已經有唯一的配對按鍵,所以錶盤這格不讓往上拉。tileview 的捲動方向
+   取自 tile->dir(set_tile_id / SCROLL_END 時套用),每次進場前依連線
+   狀態重設。 */
+static void home_tile_sync_dir(void)
+{
+    if (!app_clock_main_status_bar_down)
+        return;
+    lv_tileview_tile_t *home = (lv_tileview_tile_t *)app_clock_main_status_bar_down;
+    home->dir = LV_DIR_TOP | (pc_link_connected() ? LV_DIR_BOTTOM : LV_DIR_NONE);
+}
+#else
+#define home_tile_sync_dir() ((void)0)
+#endif
+
 static void notification_status_bar_cb(lv_event_t *event)
 {
     if (lv_disp_get_rotation(NULL) == LV_DISP_ROT_90 ||
@@ -185,6 +229,7 @@ static void notification_status_bar_cb(lv_event_t *event)
                 control_center_applist_ensure();
             }
             /* 下緣往上拉 = 滑鼠入口停車位 (1,2):只有一張圖示,沒有懶建內容。 */
+            home_tile_sync_dir();
             lv_obj_set_tile_id(app_clock_main_status_bar, 1, 1, false);
             lv_obj_clear_flag(app_clock_main_status_bar, LV_OBJ_FLAG_HIDDEN);
             lv_obj_clear_flag(gaus_dial_bg, LV_OBJ_FLAG_HIDDEN);
@@ -299,6 +344,41 @@ void clock_main_heap_log(const char *tag)
           (unsigned)(total - used), (unsigned)mx);
 }
 
+/* 進滑鼠模式(R47 停車格 settle;lite OS 碰錶盤)共用:先讓出 heap 再建滑鼠圖層。
+   落點 / tile 收尾由呼叫端負責。 */
+void clock_main_conv_poll_set(bool on);
+void clock_main_mouse_mode_enter(void)
+{
+    clock_main_conv_poll_set(false);
+    clock_main_heap_log("mouse-enter-before");
+    /* R32:滑鼠頁要一大塊 heap,而浮動清單即使 HIDDEN 也把每一列的 LVGL 物件
+       全留著(session 注入後列數翻倍,錶盤閒置只剩 ~40KB)。先把列的 UI 釋放
+       —— 資料不動,下次開清單由 instruction_list_ensure_ui 原路重建。 */
+    {
+        extern void instruction_list_release_ui(void);
+        instruction_list_release_ui();
+    }
+    /* heap 輪:控制頁的 App List 網格也在滑鼠圖層建起來**之前**放掉。 */
+    control_center_applist_release();
+    clock_main_heap_log("mouse-enter-list-freed");
+    /* R38:量出來的事實 —— 開機建完所有頁面是 used 220K/free 103K,但實際使用
+       時 free 只剩 ~49K,執行期多吃的 ~54K 最大宗就是這張**全螢幕模糊錶盤圖**
+       (GAUS_CLOCK1_BG,從 NAND 載入後解碼常駐在 LVGL image cache;gaus_dial_img
+       與 dev_change_gaus_img 共用同一個 cache entry)。滑鼠圖層自己要 ~41.5K,
+       進去後只剩 ~8K,退出時要同時亮出 tileview 合成就 `sys memory is full!`。
+       滑鼠模式期間這張圖完全看不到,先把它的 cache 丟掉,回錶盤再重新解碼。 */
+    if (gaus_dial_bg && lv_obj_is_valid(gaus_dial_bg))
+        lv_obj_add_flag(gaus_dial_bg, LV_OBJ_FLAG_HIDDEN);
+#ifndef APP_WATCH_LITE_OS
+    /* lite 的觸控板底就是這張圖(lv_top_panel mouse_layer_prepare),丟了馬上又要解碼。 */
+    lv_img_cache_invalidate_src(GAUS_CLOCK1_BG);
+#endif
+    clock_main_heap_log("mouse-enter-blur-dropped");
+    lv_top_panel_mouse_enter();
+    /* 進場一律歸零位移(上一輪下拉的殘留 / 任何漏網的 SCROLL)。 */
+    lv_top_panel_mouse_layer_set_offset_y(0);
+}
+
 void clock_main_mouse_pulldown_reveal(void)
 {
     if (!app_clock_main_status_bar || !lv_obj_is_valid(app_clock_main_status_bar))
@@ -346,6 +426,7 @@ void clock_main_notify_follow_begin(void)
     /* 垂直拉可能往下開控制中心+App List:App List 網格懶建,拖曳前先建好
        (方向這時還不知道,往上開面板的話多建也只是下一次 release 收掉)。 */
     control_center_applist_ensure();
+    home_tile_sync_dir();
     lv_obj_set_tile_id(app_clock_main_status_bar, 1, 1, false); /* snap HOME, no anim */
     lv_obj_clear_flag(app_clock_main_status_bar, LV_OBJ_FLAG_HIDDEN);
     if (gaus_dial_bg && lv_obj_is_valid(gaus_dial_bg))
@@ -357,6 +438,10 @@ void clock_main_notify_follow_update(lv_coord_t dy)
 {
     if (!app_clock_main_status_bar || !lv_obj_is_valid(app_clock_main_status_bar))
         return;
+#ifdef APP_WATCH_LITE_OS
+    if (dy < 0 && !pc_link_connected())
+        dy = 0; /* 沒連電腦:下方清單不開(配對走錶盤中央那顆) */
+#endif
     lv_coord_t sy = LV_VER_RES - dy; /* dy>0 (下拉) -> sy<466 往 0 (通知) */
     if (sy < 0) sy = 0;
     if (sy > 2 * LV_VER_RES) sy = 2 * LV_VER_RES; /* dy<0 (上拉) -> 往 932 (控制頁) */
@@ -379,6 +464,10 @@ void clock_main_notify_follow_end(lv_coord_t dy, lv_coord_t vy)
         row = 2; /* 控制中心 + App List */
     else
         row = 1; /* 回錶盤 */
+#ifdef APP_WATCH_LITE_OS
+    if (row == 2 && !pc_link_connected())
+        row = 1;
+#endif
     lv_obj_set_tile_id(app_clock_main_status_bar, 1, row, true);
 }
 
@@ -559,6 +648,12 @@ static void app_clock_main_status_bar_event_cb(lv_event_t *event)
         /* sx == HOME:垂直軸。 */
         {
             lv_coord_t up = LV_VER_RES - sy; /* >0 = 往面板;<0 = 往控制頁 */
+#ifdef APP_WATCH_LITE_OS
+            /* 往下方電腦頁拉:電腦連上/斷開後頁面可能還沒重畫(沒開桌面 app 就不會
+               有清單觸發 refresh),滑進來前對一次連線狀態。 */
+            if (up < 0)
+                pc_tasks_page_sync();
+#endif
             /* 滑鼠模式下拉面板的黑底跟手漸黑(錶盤路徑由 gaus_dial_bg 負責,
                那層在滑鼠圖層底下看不到)。 */
             lv_coord_t upc = up;
@@ -636,6 +731,36 @@ static void app_clock_main_status_bar_event_cb(lv_event_t *event)
         int row_now = media_scroll_row(obj);
         bool on_home_tile = (row_now == 1 && col_now == 1);
         bool on_mouse_park = (row_now == 2 && col_now == 1);
+#ifdef APP_WATCH_LITE_OS
+        /* lite OS:下方 (1,2) 是電腦多工清單,不是滑鼠停車位。進場 = 電腦開多工
+           畫面,離場 = 收掉;兩者都冪等,每次 settle 都可以呼叫。 */
+        if (on_mouse_park && pc_link_connected())
+        {
+            /* 連著電腦:下方頁 = 觸控板 + 右緣滾輪(founder 2026-12-06:要能用游標點
+               電腦多工畫面裡的 app)。tileview 回錶盤格(同步 settle 會重跑本 handler
+               做回 HOME 收尾),觸控板起來,清單原地轉成觸控板上的滾輪。沒連電腦
+               則照舊留在下方頁(配對膠囊)。 */
+            middle_layer_tileview_index = 255;
+            lv_obj_set_tile_id(obj, 1, 1, LV_ANIM_OFF);
+            lv_obj_add_flag(app_clock_main_status_bar, LV_OBJ_FLAG_HIDDEN);
+            if (gaus_dial_bg && lv_obj_is_valid(gaus_dial_bg))
+                lv_obj_add_flag(gaus_dial_bg, LV_OBJ_FLAG_HIDDEN);
+            if (pc_touchpad_show())
+                pc_tasks_overlay_open();
+            break;
+        }
+        if (on_mouse_park)
+            pc_tasks_page_on_enter();
+        else
+            pc_tasks_page_on_leave();
+        on_mouse_park = false;
+        /* 離開頂部面板就把它翻回通知那一頁。 */
+        if (row_now != 0 && s_top_pager && lv_obj_is_valid(s_top_pager))
+            lv_obj_set_tile_id(s_top_pager, 0, 0, LV_ANIM_OFF);
+        /* 頁面亮起來時觸控板讓位。 */
+        if (!on_home_tile)
+            pc_touchpad_hide();
+#endif
 
         /* 護欄:右頁那一欄只有 row 1 有格子。stale scroll_dir 之類的殘餘拖曳若把
            捲動帶到別列,settle 會吸去奇怪的地方 —— 直接彈回該欄的那一格。 */
@@ -689,30 +814,7 @@ static void app_clock_main_status_bar_event_cb(lv_event_t *event)
                物件,hard fault(mem manage,PC=lv_obj_mark_layout_as_dirty,LR=
                lv_obj_class_init_obj;founder 2026-08-12「從媒體頁往上滑進滑鼠頁就
                當機」)。 */
-            clock_main_conv_poll_set(false);
-            clock_main_heap_log("mouse-enter-before");
-            /* R32:滑鼠頁要一大塊 heap,而浮動清單即使 HIDDEN 也把每一列的 LVGL 物件
-               全留著(session 注入後列數翻倍,錶盤閒置只剩 ~40KB)。先把列的 UI 釋放
-               —— 資料不動,下次開清單由 instruction_list_ensure_ui 原路重建。 */
-            {
-                extern void instruction_list_release_ui(void);
-                instruction_list_release_ui();
-            }
-            /* heap 輪:控制頁的 App List 網格也在滑鼠圖層建起來**之前**放掉。 */
-            control_center_applist_release();
-            clock_main_heap_log("mouse-enter-list-freed");
-            /* R38:量出來的事實 —— 開機建完所有頁面是 used 220K/free 103K,但實際使用
-               時 free 只剩 ~49K,執行期多吃的 ~54K 最大宗就是這張**全螢幕模糊錶盤圖**
-               (GAUS_CLOCK1_BG,從 NAND 載入後解碼常駐在 LVGL image cache;gaus_dial_img
-               與 dev_change_gaus_img 共用同一個 cache entry)。滑鼠圖層自己要 ~41.5K,
-               進去後只剩 ~8K,退出時要同時亮出 tileview 合成就 `sys memory is full!`。
-               滑鼠模式期間這張圖完全看不到,先把它的 cache 丟掉,回錶盤再重新解碼。 */
-            lv_obj_add_flag(gaus_dial_bg, LV_OBJ_FLAG_HIDDEN);
-            lv_img_cache_invalidate_src(GAUS_CLOCK1_BG);
-            clock_main_heap_log("mouse-enter-blur-dropped");
-            lv_top_panel_mouse_enter();
-            /* 進場一律歸零位移(上一輪下拉的殘留 / 任何漏網的 SCROLL)。 */
-            lv_top_panel_mouse_layer_set_offset_y(0);
+            clock_main_mouse_mode_enter();
             clock_main_heap_log("mouse-enter-after");
             middle_layer_tileview_index = 255; /* 下次 settle 一定重跑收尾 */
             lv_obj_set_tile_id(obj, 1, 1, false);
@@ -1313,7 +1415,7 @@ static void find_phone_btn_event_cb(lv_event_t *e)
     find_phone_show_confirm();
 }
 
-#if !kReleaseMode
+#if !kReleaseMode && defined(APP_ID_GESTURE)
 static void gesture_test_btn_event_cb(lv_event_t *e)
 {
     gui_app_run(APP_ID_GESTURE);
@@ -1542,6 +1644,15 @@ static void bar_event_cb(lv_event_t *e)
     }
 }
 
+#ifdef APP_WATCH_LITE_OS
+static void settings_btn_event_cb(lv_event_t *e)
+{
+    (void)e;
+    gui_app_run(APP_ID_SETTING);
+    animate_to_home_from_notification_center();
+}
+#endif
+
 static lv_obj_t *control_center_window;
 static lv_obj_t *control_center_app_list = NULL;
 static lv_coord_t s_applist_y_top; /* App List 網格懶建的落點(create 時算好) */
@@ -1620,7 +1731,7 @@ lv_obj_t *control_center_layout_create(lv_obj_t *parent)
 
     lv_obj_t *qrcode_btn = common_image_button(
         cc_row, &icon_qrcode, 100, 100, qrcode_btn_event_cb);
-#if !kReleaseMode
+#if !kReleaseMode && defined(APP_ID_GESTURE)
     /* dev:四顆 —— QR / 勿擾 / 找手機 / gesture */
     lv_obj_align(qrcode_btn, LV_ALIGN_TOP_LEFT, 32, 0);
 #else
@@ -1644,7 +1755,7 @@ lv_obj_t *control_center_layout_create(lv_obj_t *parent)
     lv_obj_t *find_phone_btn = common_image_button(
         cc_row, FIND_PHONE, 100, 100, find_phone_btn_event_cb);
 
-#if !kReleaseMode
+#if !kReleaseMode && defined(APP_ID_GESTURE)
     lv_obj_align_to(dnd_mode_btn, qrcode_btn, LV_ALIGN_OUT_RIGHT_MID, 4, 0);
     lv_obj_align_to(find_phone_btn, dnd_mode_btn, LV_ALIGN_OUT_RIGHT_MID, 4, 0);
     lv_obj_t *gesture_test_btn = common_image_button(
@@ -1653,6 +1764,22 @@ lv_obj_t *control_center_layout_create(lv_obj_t *parent)
 #else
     lv_obj_align(dnd_mode_btn, LV_ALIGN_TOP_MID, 0, 0);
     lv_obj_align(find_phone_btn, LV_ALIGN_TOP_RIGHT, -70, 0);
+#endif
+
+#ifdef APP_WATCH_LITE_OS
+    /* lite OS:第二列只剩設定(App 只剩 QR / 設定,不需要網格)。配對電腦改由碰錶盤
+       的「電腦未連線」浮層提供(pc_touchpad.c),這裡不再重複一顆。 */
+    {
+        lv_obj_t *row2 = lv_obj_create(control_center_window);
+        lv_obj_set_size(row2, LV_HOR_RES, 120);
+        lv_obj_set_style_bg_opa(row2, LV_OPA_0, 0);
+        lv_obj_set_style_border_width(row2, 0, 0);
+        lv_obj_clear_flag(row2, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_align_to(row2, cc_row, LV_ALIGN_OUT_BOTTOM_MID, 0, 4);
+        lv_obj_t *settings_btn = common_image_button(row2, IMG_SETTINGS, 100, 100,
+                                                     settings_btn_event_cb);
+        lv_obj_align(settings_btn, LV_ALIGN_TOP_MID, 0, 0);
+    }
 #endif
 
     /* App List 網格接在控制列下方,同一個捲動容器(視覺融為一體)。
@@ -1668,6 +1795,7 @@ lv_obj_t *control_center_layout_create(lv_obj_t *parent)
 /** 進控制頁前呼叫:App List 網格懶建(冪等)。 */
 void control_center_applist_ensure(void)
 {
+#ifndef APP_WATCH_LITE_OS /* lite OS:沒有 App 網格(QR / 設定 都在控制列) */
     if (control_center_window == NULL || !lv_obj_is_valid(control_center_window))
         return;
     if (control_center_app_list != NULL && lv_obj_is_valid(control_center_app_list))
@@ -1676,6 +1804,7 @@ void control_center_applist_ensure(void)
                                                         lv_coord_t y_top);
     control_center_app_list =
         lv_app_list_layout_create_embedded(control_center_window, s_applist_y_top);
+#endif
 }
 
 /** 離開控制頁時呼叫:App List 網格放掉。 */
@@ -1753,6 +1882,14 @@ static void set_clock_main_status_opa(uint8_t opa, bool mask)
         lv_obj_set_style_img_opa(gaus_dial_img, opa,
                                  LV_PART_MAIN | LV_STATE_DEFAULT);
     }
+}
+
+/* lite OS 觸控板浮層用同一張毛玻璃錶盤圖(錶盤可能換過圖,每次顯示前取)。 */
+const void *clock_main_blur_img_src(void)
+{
+    return (gaus_dial_img && lv_obj_is_valid(gaus_dial_img))
+               ? lv_img_get_src(gaus_dial_img)
+               : NULL;
 }
 
 void set_clock_main_status_img(const void *img_src)
@@ -1904,9 +2041,17 @@ void app_clock_main_status_bar_init(lv_obj_t *par)
                TOP = 通知面板 (1,0)、BOTTOM = 滑鼠入口停車位 (1,2)、
                LEFT = 合併 session+actions 頁 (0,1)、
                RIGHT = 控制中心 + App List (2,1)。 */
+#ifdef APP_WATCH_LITE_OS
+            /* lite OS:只剩上下 —— 上 = 通知 | 控制中心,下 = 電腦多工清單。
+               左(actions)/右(控制中心欄)兩格照建(active_pos 是加入順序,
+               不能少格),但錶盤不再往左右捲。 */
+            pages[i] = lv_tileview_add_tile(app_clock_main_status_bar, 1, i,
+                                            LV_DIR_TOP | LV_DIR_BOTTOM);
+#else
             pages[i] = lv_tileview_add_tile(
                 app_clock_main_status_bar, 1, i,
                 LV_DIR_TOP | LV_DIR_BOTTOM | LV_DIR_LEFT | LV_DIR_RIGHT);
+#endif
             app_clock_main_status_bar_down = pages[i];
             lv_obj_set_style_bg_color(pages[i], LV_COLOR_RED,
                                       LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -1934,7 +2079,9 @@ void app_clock_main_status_bar_init(lv_obj_t *par)
                    只准往上收回錶盤 —— settle 在這裡就直接進滑鼠模式。 */
                 pages[i] = lv_tileview_add_tile(app_clock_main_status_bar, 1, 2,
                                                 LV_DIR_TOP);
+#ifndef APP_WATCH_LITE_OS
                 s_mouse_park_tile = pages[i];
+#endif
             }
             else if (i == MAIN_PAGE_TYPE_LEFT)
             {
@@ -2009,6 +2156,7 @@ void app_clock_main_status_bar_init(lv_obj_t *par)
     lv_obj_set_tile_id(app_clock_main_status_bar, 1, 1, false);
     lv_obj_add_flag(app_clock_main_status_bar, LV_OBJ_FLAG_HIDDEN);
 
+#ifndef APP_WATCH_LITE_OS /* lite OS:沒有 actions 清單、也沒有左頁 session 列表 —— 兩者都不建 */
     /* actions 資料層 + 浮層 bar(lv_layer_top)。左頁的 actions 區段從這份資料
        匯出(instruction_list_export_*),所以要在 session 列表之前建好。 */
     extern lv_obj_t *lv_instruction_list_layout_create(lv_obj_t * parent);
@@ -2022,7 +2170,53 @@ void app_clock_main_status_bar_init(lv_obj_t *par)
     extern lv_obj_t *lv_session_pager_create(lv_obj_t * parent);
     lv_session_pager_create(pages[MAIN_PAGE_TYPE_RIGHT]);
     clock_main_heap_log("boot:session-pager");
+#endif
 
+#ifdef APP_WATCH_LITE_OS
+    /* lite OS(founder 2026-12-05):上 tile 擴充成水平 tileview ——
+       左 = 通知列表、右 = 控制中心(原本右側那一欄)。下 tile = 電腦多工清單。 */
+    {
+        s_top_pager = lv_tileview_create(pages[MESSAGE_PAGE_INDEX]);
+        lv_obj_set_size(s_top_pager, LV_HOR_RES_MAX, LV_VER_RES_MAX);
+        lv_obj_set_style_bg_opa(s_top_pager, LV_OPA_TRANSP, 0);
+        lv_obj_set_scrollbar_mode(s_top_pager, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_t *notif_tile = lv_tileview_add_tile(s_top_pager, 0, 0, LV_DIR_RIGHT);
+        lv_obj_t *cc_tile = lv_tileview_add_tile(s_top_pager, 1, 0, LV_DIR_LEFT);
+        lv_obj_set_style_bg_opa(notif_tile, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(cc_tile, LV_OPA_TRANSP, 0);
+        lv_obj_set_scrollbar_mode(notif_tile, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_set_scrollbar_mode(cc_tile, LV_SCROLLBAR_MODE_OFF);
+        lv_top_panel_set_hpager(s_top_pager);
+        lv_top_panel_create(notif_tile, par);
+        clock_main_heap_log("boot:top-panel");
+        control_center_layout_create(cc_tile);
+        clock_main_heap_log("boot:control-center");
+
+        /* 指示點畫在上 tile 本身(tileview 的兄弟、疊在上面),不跟著頁面滑走。 */
+        lv_obj_t *dots = lv_obj_create(pages[MESSAGE_PAGE_INDEX]);
+        lv_obj_remove_style_all(dots);
+        lv_obj_set_size(dots, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(dots, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_pad_column(dots, 10, 0);
+        lv_obj_clear_flag(dots, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        for (int i = 0; i < TOP_PAGER_PAGES; i++)
+        {
+            lv_obj_t *d = lv_obj_create(dots);
+            lv_obj_remove_style_all(d);
+            lv_obj_set_size(d, 10, 10);
+            lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(d, lv_color_white(), 0);
+            lv_obj_clear_flag(d, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+            s_top_dots[i] = d;
+        }
+        lv_obj_align(dots, LV_ALIGN_BOTTOM_MID, 0, -20);
+        lv_obj_add_event_cb(s_top_pager, top_pager_scroll_cb, LV_EVENT_SCROLL, NULL);
+        lv_obj_add_event_cb(s_top_pager, top_pager_scroll_cb, LV_EVENT_VALUE_CHANGED, NULL);
+        top_dots_update();
+    }
+    pc_tasks_page_create(pages[MAIN_PAGE_TYPE_DOWN]);
+    clock_main_heap_log("boot:pc-tasks");
+#else
     /* 上 tile = 頂部面板(ADR-0020 之後只剩通知列表 + 滑鼠模式 Exit 鈕)。 */
     LOG_I("clock_status_bar: before top_panel_create");
     lv_top_panel_create(pages[MESSAGE_PAGE_INDEX], par);
@@ -2033,6 +2227,7 @@ void app_clock_main_status_bar_init(lv_obj_t *par)
        App List 網格(合併為一頁,R47 起從錶盤往**右**拉進入)。 */
     control_center_layout_create(pages[MAIN_PAGE_TYPE_LEFT]);
     clock_main_heap_log("boot:control+applist");
+#endif
 
     LOG_D("tileview set tile id to 1,1");
     myLancher[app_index_message].pagetileview = app_clock_main_status_bar;
@@ -2041,6 +2236,11 @@ void app_clock_main_status_bar_init(lv_obj_t *par)
                         app_clock_main_status_bar_event_cb, LV_EVENT_ALL, NULL);
 
     middle_layer_tileview_index = 1;
+#ifdef APP_WATCH_LITE_OS
+    /* 沒有左右頁:左右緣把手收掉(上下緣照舊)。 */
+    display_status_bar_area(2, false);
+    display_status_bar_area(3, false);
+#endif
     check_main_page();
     LOG_D("app_clock_main_status_bar_init");
 }

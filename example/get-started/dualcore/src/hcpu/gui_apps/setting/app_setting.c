@@ -819,6 +819,7 @@ static void btn_developer_event_callback(lv_event_t *e)
     }
 }
 
+#ifdef APP_ID_GESTURE
 static void btn_gesture_event_callback(lv_event_t *e)
 {
     lv_event_code_t event = lv_event_get_code(e);
@@ -828,6 +829,7 @@ static void btn_gesture_event_callback(lv_event_t *e)
         gui_app_run(APP_ID_GESTURE);
     }
 }
+#endif
 
 static void btn_find_phone_event_callback(lv_event_t *e)
 {
@@ -866,7 +868,7 @@ static void dnd_switch_event_callback(lv_event_t *e)
     }
 }
 
-#if !kReleaseMode
+#if !kReleaseMode && defined(APP_ID_GESTURE)
 static void btn_gesture_test_event_callback(lv_event_t *e)
 {
     lv_event_code_t event = lv_event_get_code(e);
@@ -1303,7 +1305,7 @@ void app_setting_init(void *param)
                                LV_EXT_FONT_GET(get_system_font_size(0)), 0);
     lv_obj_align_to(qrcode_label, qrcode_icon, LV_ALIGN_OUT_RIGHT_MID, 20, 0);
 
-#if !kReleaseMode
+#if !kReleaseMode && defined(APP_ID_GESTURE)
     /* Gesture Test wide widget (dev only), same style as Find Phone / QR Code */
     const lv_coord_t gesture_btn_w = LV_HOR_RES * 80 / 100;
     lv_obj_t *gesture_btn = lv_btn_create(settings_container);
@@ -1334,7 +1336,7 @@ void app_setting_init(void *param)
     const lv_coord_t dnd_btn_w = LV_HOR_RES * 80 / 100;
     dnd_quick_btn = lv_obj_create(settings_container);
     lv_obj_set_size(dnd_quick_btn, dnd_btn_w, 80);
-#if !kReleaseMode
+#if !kReleaseMode && defined(APP_ID_GESTURE)
     lv_obj_align_to(dnd_quick_btn, gesture_btn, LV_ALIGN_OUT_BOTTOM_MID, 0, 10);
 #else
     lv_obj_align_to(dnd_quick_btn, qrcode_btn, LV_ALIGN_OUT_BOTTOM_MID, 0, 10);
@@ -1466,6 +1468,11 @@ void app_setting_init(void *param)
      * ON  (checked): normal contact-based wear detection (default)
      * OFF: force worn unless on charger, so HR/sleep run regardless of the
      *      contact algorithm while per-unit thresholds are diagnosed. */
+#ifdef APP_WATCH_LITE_OS
+    /* Lite OS: wear detection is off for good (bloc_system_perception), so no
+       toggle. The widgets below anchor to the one above instead. */
+    wear_detect_quick_btn = mouse_press_quick_btn;
+#else
     const lv_coord_t wear_detect_btn_w = LV_HOR_RES * 80 / 100;
     wear_detect_quick_btn = lv_obj_create(settings_container);
     lv_obj_set_size(wear_detect_quick_btn, wear_detect_btn_w, 80);
@@ -1503,6 +1510,7 @@ void app_setting_init(void *param)
     }
     lv_obj_add_event_cb(wear_detect_sw, wear_detect_switch_event_callback,
                         LV_EVENT_VALUE_CHANGED, NULL);
+#endif
 
 #if SKAI_HEALTH_DIAG
     /* Continuous HR (diagnostic) wide widget — same shape as Wear Detection. */
@@ -1592,12 +1600,16 @@ void app_setting_init(void *param)
     lv_obj_t *last_wide_btn = wear_detect_quick_btn;
 #endif
 
+#ifdef APP_ID_GESTURE
     // Gesture (launches gesture app)
     list_btn = create_capsule_item(settings_container, last_wide_btn,
                                    LV_EXT_IMG_GET(icon_release), LV_EXT_STR_GET_BY_KEY(gesture, "Gesture"),
                                    true);
     lv_obj_add_event_cb(list_btn, btn_gesture_event_callback,
                         LV_EVENT_SHORT_CLICKED, NULL);
+#else
+    list_btn = last_wide_btn; /* lite OS:沒有手勢 app,清單直接從語言開始 */
+#endif
 
     // Language settings (opens sub-window)
     list_btn = create_capsule_item(settings_container, list_btn,
