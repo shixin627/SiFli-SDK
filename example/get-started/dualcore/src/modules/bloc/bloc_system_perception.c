@@ -173,13 +173,7 @@ void app_periodic_task(void)
        session. Idempotent — converges LCPU within one period after any reboot. */
     if (watch_sys_sync.set_wear_detect_enable)
     {
-#ifdef APP_WATCH_LITE_OS
-        /* Lite OS: no wear detection (founder 2026-12-05). LCPU bypass = always
-           worn unless on the charger, and no PPG probing for the verdict. */
-        watch_sys_sync.set_wear_detect_enable(false);
-#else
         watch_sys_sync.set_wear_detect_enable(SkaiWatchSys.flag_field.wear_detect_off ? false : true);
-#endif
     }
 #if SKAI_HEALTH_DIAG
     /* Same reasoning for the continuous-HR diagnostic: it is meant to run a whole

@@ -95,9 +95,6 @@
 #include "bf0_hal.h"
 #include "bf0_sys_cfg.h"
 #endif
-#ifdef APP_WATCH_LITE_OS
-#include "pc_link.h"
-#endif
 #include "hid_mouse.h" /* component API: hid_mouse_create / hid_mouse_destroy */
 
 #ifdef APP_ID_MOUSE
@@ -3608,25 +3605,6 @@ static void handle_pressed_event(lv_indev_t *indev)
  * @param indev Input device
  * @param current_point Current touch point
  */
-/* 觸控板游標靈敏度(手機 slider,watch_input_prefs_get()->pad_pct)。base_pct = 該路徑原本寫死
-   的倍率(一般滑動 150 = 舊的 ×1.5,拖曳 100 = 1:1),兩者比例不變、一起跟著 slider 走。
-   小數餘數跨幀帶著(GUI thread 獨用),低靈敏度慢慢滑也會動(殘值 <1 px,跨次觸碰無感)。 */
-static int s_pad_rem_x, s_pad_rem_y;
-
-static void pad_cursor_move(int dx, int dy, int base_pct)
-{
-    int pct = base_pct * watch_input_prefs_get()->pad_pct / 100;
-    int ox = watch_input_scale(dx, pct, &s_pad_rem_x);
-    int oy = watch_input_scale(dy, pct, &s_pad_rem_y);
-    if (ox > 127) ox = 127; else if (ox < -127) ox = -127;
-    if (oy > 127) oy = 127; else if (oy < -127) oy = -127;
-    if ((ox || oy) && control_provider.ble_hid_mouse_move)
-        control_provider.ble_hid_mouse_move((int8_t)ox, (int8_t)oy);
-}
-
-/* 滾輪環速度(watch_input_prefs_get()->scroll_pct)。基準 = 每節點 LEFT_SCROLL_STEP_MULTIPLIER 格。 */
-static int s_scroll_rem;
-
 static void handle_pressing_event(lv_indev_t *indev,
                                   const lv_point_t *current_point)
 {
@@ -3715,10 +3693,7 @@ static void handle_pressing_event(lv_indev_t *indev,
                 skaibar_scroll_step(steps);
                 return;
             }
-            int scaled = watch_input_scale(steps * LEFT_SCROLL_STEP_MULTIPLIER,
-                                           watch_input_prefs_get()->scroll_pct, &s_scroll_rem);
-            if (scaled == 0)
-                return; /* 低速:累積到滿一格才送 */
+            int scaled = steps * LEFT_SCROLL_STEP_MULTIPLIER;
             if (scaled > 127)
                 scaled = 127;
             else if (scaled < -127)
@@ -3763,23 +3738,6 @@ static void handle_pressing_event(lv_indev_t *indev,
             }
             else if (dx_from_start > 0)
             {
-#ifdef APP_WATCH_LITE_OS
-                /* lite(電腦觸控板):從**左緣**(左弧滾輪區)起手往右滑 = 返回
-                   (founder 2026-12-05)。只認左弧起手,中央往右照舊是移游標 ——
-                   2026-07-02 停用的主因是中央誤觸攔游標。跟手出 back hint,
-                   放開過 BACK_HINT_LIMIT 送 HID consumer Back(handle_released_event)。 */
-                if (is_point_in_left_arc(&start_point))
-                {
-                    BLE_HID_Mouse_Touch_Move((uint16_t)(start_point.x + 100),
-                                             (uint16_t)start_point.y);
-                    animate_scroll_ui_to(false);
-                    back_pending_active = true;
-                    back_hint_drag_offset = 0;
-                    scrolling = true; /* 放開不點 */
-                    LOG_D("left edge swipe right -> back pending");
-                    return;
-                }
-#endif
                 /* 向右 → back(上一頁)手勢已停用(2026-07-02 使用者要求:
                    誤觸+攔截游標)。不進 back-hint、不消費手勢 — UI 淡回後
                    fall through 讓底下拖曳邏輯接手送 mouse_move。要復原改回
@@ -3869,7 +3827,7 @@ static void handle_pressing_event(lv_indev_t *indev,
                 if (LV_MAX(LV_ABS(delta_x), LV_ABS(delta_y)) <= TOUCH_JUMP_REJECT_PX &&
                     !mouse_air_cursor_owned())
                 {
-                    pad_cursor_move(delta_x, delta_y, 150);
+                    control_provider.ble_hid_mouse_move(delta_x * 1.5, delta_y * 1.5);
                 }
                 last_point.x = current_point->x;
                 last_point.y = current_point->y;
@@ -4037,10 +3995,6 @@ static void handle_released_event(lv_indev_t *indev)
                 LOG_D("Air mouse - click_left");
                 motor_pattern_tap();
                 control_provider.ble_hid_mouse_left_click();
-                /* lite: this tap may start a tap-drag (ble_hid.c); keyed on the
-                   press point like the 2nd press is. */
-                extern void ble_hid_mouse_note_tap(uint16_t x, uint16_t y);
-                ble_hid_mouse_note_tap((uint16_t)start_point.x, (uint16_t)start_point.y);
             }
         }
     #if SIMULATE_MOUSE_RIGHT_BUTTON
@@ -4151,19 +4105,6 @@ static void dial_hold_timer_cb(lv_timer_t *t)
     /* 清掉觸控板 tap/long-press 狀態機：armed 期間手指按著不動，不能讓原本
        long-press 誤觸發左鍵（進拖曳時才主動按左鍵）。 */
     ble_hid_mouse_cancel_touch();
-#ifdef APP_WATCH_LITE_OS
-    /* lite(電腦觸控板):按住不動滿 DIAL_HOLD_TO_START_MS 當下就送右鍵,不等放開
-       (founder 2026-12-05)。這一按就此結束拖曳判定:之後手指滑只移游標(右鍵選單
-       裡移動),放開不點(press 已超過 PRESSED_TIME_MS)。lite 觸控不拖曳(founder
-       2026-12-05),拖曳只走壓感重壓(FSR,bloc_control)。 */
-    if (control_provider.ble_hid_mouse_right_click)
-    {
-        LOG_I("[drag] trackpad hold %dms -> right click", DIAL_HOLD_TO_START_MS);
-        control_provider.ble_hid_mouse_right_click();
-        motor_pattern_tap();
-        return;
-    }
-#endif
     motor_pattern_tap(); /* arm 進長按:小震(founder 2026-07-24 由大震改小震) */
     /* arm 瞬間凍結游標+清甩動記錄(founder:選字後體感拖曳變重新框選——arm 前的
        自由移動/甩動前奏把游標帶離選取區,左鍵才按下去=從新位置開始框選。凍結後
@@ -4268,20 +4209,6 @@ static void dial_drag_state_reset(void)
  * @brief Main event callback for touch events
  * @param e Pointer to the event
  */
-#ifdef APP_WATCH_LITE_OS
-/* lite OS:手指一碰錶盤就叫出觸控板,同一根手指直接接手(founder 2026-12-05)。這顆
-   「召喚」按壓只移游標 —— 不點、不長按拖、不進滾輪,免得叫觸控板順手點到電腦。 */
-#define SUMMON_PRESS_WINDOW_MS 300
-static uint32_t s_summon_tick;
-static bool s_summon_armed;
-static bool s_summon_touch;
-void hid_mouse_lite_summon_press(void)
-{
-    s_summon_armed = true;
-    s_summon_tick = lv_tick_get();
-}
-#endif
-
 static void plain_event_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
@@ -4297,19 +4224,6 @@ static void plain_event_cb(lv_event_t *e)
         /* 側立中按下畫面=開側立圓盤(founder 2026-07-20 二改:按住=桌面圓盤現形、
            手腕比方向、放開=執行)。跳過一般 press 機制——不送 BLE HID touch、
            不 arm 手寫、不進 click 判定,這個 press 從頭到尾屬於圓盤。 */
-#ifdef APP_WATCH_LITE_OS
-        if (s_summon_armed)
-        {
-            s_summon_armed = false;
-            if (indev && lv_tick_elaps(s_summon_tick) <= SUMMON_PRESS_WINDOW_MS)
-            {
-                s_summon_touch = true;
-                lv_indev_get_point(indev, &s_pose_last);
-                LOG_I("summon press handed to trackpad");
-                break;
-            }
-        }
-#endif
         commu_web_control_touch(true); /* Actual control-area contact, not a mouse button. */
         if (bloc_dial_pose_touch_ready())
         {
@@ -4325,25 +4239,6 @@ static void plain_event_cb(lv_event_t *e)
         }
         handle_pressed_event(indev);
         dial_hold_on_pressed(indev); /* 主觸控板長按→拖曳 arm：武裝 hold 計時器 */
-        /* tap-drag(lite:點一下後馬上在附近再按住,founder 2026-12-06 框選文字):
-           直接走 1:1 拖曳物件(左鍵按下、手指移多少游標移多少、放開放左鍵)——
-           不放就滑 = 框選;按了馬上放 = 第二下點擊(電腦端自己湊成雙擊)。不走
-           長按 0.7s(lite 會改送右鍵)、也不進中央滾動區。弧形滾動起手不算。 */
-        {
-            extern bool ble_hid_mouse_take_tap(uint16_t x, uint16_t y);
-            if (!press_in_arc_zone &&
-                ble_hid_mouse_take_tap((uint16_t)start_point.x, (uint16_t)start_point.y))
-            {
-                dial_hold_cancel();
-                if (center_zone_pending)
-                {
-                    center_zone_pending = false;
-                    animate_scroll_ui_to(false);
-                }
-                LOG_I("[drag] tap-drag");
-                dial_drag_begin(&start_point);
-            }
-        }
         /* 右緣左拉進手寫已退役(founder 2026-07-22:改頂部 logo tap 開,
            見 status_bar_area_up_cb);edge armed 恆 false。 */
         s_edge_swipe_armed = false;
@@ -4351,20 +4246,6 @@ static void plain_event_cb(lv_event_t *e)
     }
     case LV_EVENT_PRESSING:
     {
-#ifdef APP_WATCH_LITE_OS
-        if (s_summon_touch)
-        {
-            lv_point_t pp;
-            lv_indev_get_point(indev, &pp);
-            int dx = pp.x - s_pose_last.x;
-            int dy = pp.y - s_pose_last.y;
-            if (LV_MAX(LV_ABS(dx), LV_ABS(dy)) <= TOUCH_JUMP_REJECT_PX && (dx || dy) &&
-                !mouse_air_cursor_owned())
-                pad_cursor_move(dx, dy, 150);
-            s_pose_last = pp;
-            break;
-        }
-#endif
         if (s_pose_dial_touch)
         {
             /* 側立按住不動=圓盤(手腕比方向,bloc 積分);手指滑離起點超門檻=退出圓盤、轉觸控板
@@ -4384,8 +4265,10 @@ static void plain_event_cb(lv_event_t *e)
                 /* 觸控板:手指相對移動送游標(同觸控板 1.5x)。飛鼠 owned 時讓出(互鎖)。 */
                 int dx = pp.x - s_pose_last.x;
                 int dy = pp.y - s_pose_last.y;
-                if ((dx || dy) && !mouse_air_cursor_owned())
-                    pad_cursor_move(dx, dy, 150);
+                if ((dx || dy) && !mouse_air_cursor_owned() &&
+                    control_provider.ble_hid_mouse_move)
+                    control_provider.ble_hid_mouse_move((int8_t)(dx * 1.5),
+                                                        (int8_t)(dy * 1.5));
                 s_pose_last = pp;
             }
             break;
@@ -4416,8 +4299,13 @@ static void plain_event_cb(lv_event_t *e)
                 int mdy = now_point.y - s_dial_drag_last.y;
                 /* 觸控座標跳變濾波(同觸控板):拖曳也用觸控座標,單軸爆步=誤報,丟這幀不送。
                    基準 s_dial_drag_last 照更新(下方 if 外)。 */
-                if (LV_MAX(LV_ABS(mdx), LV_ABS(mdy)) <= TOUCH_JUMP_REJECT_PX && (mdx || mdy))
-                    pad_cursor_move(mdx, mdy, 100);
+                if (LV_MAX(LV_ABS(mdx), LV_ABS(mdy)) <= TOUCH_JUMP_REJECT_PX)
+                {
+                    if (mdx > 127) mdx = 127; else if (mdx < -127) mdx = -127;
+                    if (mdy > 127) mdy = 127; else if (mdy < -127) mdy = -127;
+                    if ((mdx || mdy) && control_provider.ble_hid_mouse_move)
+                        control_provider.ble_hid_mouse_move((int8_t)mdx, (int8_t)mdy);
+                }
             }
             s_dial_drag_last = now_point;
             break;
@@ -4503,14 +4391,6 @@ static void plain_event_cb(lv_event_t *e)
         bloc_press_free_move_set(false); /* 放開=停按住期間的 gyro 自由移動 */
         bloc_cursor_owner_reset(); /* 放開=互鎖歸零。不清的話 s_touch_cursor_owned 殘留會把
                                       handfree 飛鼠一路鎖到下次按下 */
-#ifdef APP_WATCH_LITE_OS
-        if (s_summon_touch)
-        {
-            s_summon_touch = false; /* 召喚那一下:放開=無事(不點) */
-            user_touching = false;
-            break;
-        }
-#endif
         if (s_hw_pull_active)
         {
             /* 拉出放開:commit 判定交給 follow_end(距離/快甩),跳過 click 判定 */
@@ -4569,9 +4449,6 @@ static void plain_event_cb(lv_event_t *e)
         break;
 
     case LV_EVENT_PRESS_LOST:
-#ifdef APP_WATCH_LITE_OS
-        s_summon_touch = false;
-#endif
         commu_web_control_touch(false);
         /* press 被搶（上層 UI 亮出 / 手指滑出）→ 沒有 RELEASED，必須在這裡收尾，否則
            s_hw_hold_armed / s_dial_drag 殘留會讓下次 PRESSING 走錯分支（founder 2026-07-16
@@ -12599,17 +12476,10 @@ static void devbar_report_progress(float prog, int dir)
 
 /* 靜止時 bar 上的字:控制中那台的名字,沒有目標就講「沒有設備」。只在真的變了才寫,
    所以 40ms poll 每拍呼叫也不會讓 label 一直重排。 */
-#ifdef APP_WATCH_LITE_OS
-static int s_appsw_axis; /* bar 拖曳鎖定方向(定義於下方 lite app 切換器段) */
-#endif
 static void devbar_update_name(void)
 {
     if (!s_devbar_label || !lv_obj_is_valid(s_devbar_label))
         return;
-#ifdef APP_WATCH_LITE_OS
-    if (s_appsw_axis == 1)
-        return; /* app 切換器開著:bar 顯示選中的 app,40ms poll 別蓋掉 */
-#endif
     const char *name = active_device_name();
     if (s_ptab_n > 0 && s_ptabs[s_ptab_cur].name[0])
         name = s_ptabs[s_ptab_cur].name; /* 手機分頁模式:講手機那一頁的名字 */
@@ -12622,14 +12492,7 @@ static void devbar_update_name(void)
            拉媒體頁**本來就會換控制目標** —— media_col_bind() 依落點那一欄綁,落在第一欄
            (手機)時直接 hid_mouse_clear_active_device()。以前滑鼠頁沒有任何地方顯示控制
            目標,所以這件事一直是隱形的;現在 bar 會講,就不能在那個狀態下變空白。 */
-#ifdef APP_WATCH_LITE_OS
-        /* lite OS:滑鼠模式的目標是 BLE 直連的電腦(pc_touchpad.c),不是手機。 */
-        name = pc_link_name();
-        if (!name || !name[0])
-            name = LV_EXT_STR_GET_BY_KEY(pc_computer, "Computer");
-#else
         name = LV_EXT_STR_GET_BY_KEY(connected_phone, "Phone");
-#endif
     }
     const char *cur = lv_label_get_text(s_devbar_label);
     if (cur && strcmp(cur, name) == 0)
@@ -12853,146 +12716,11 @@ static void devbar_animate_to(int32_t to)
     lv_anim_start(&a);
 }
 
-#ifdef APP_WATCH_LITE_OS
-/* lite OS:只控一台電腦,沒有設備可換 —— bar 左右拖 = 電腦的 app 切換器
-   (founder 2026-12-05)。過 slop 就按住 Alt(Mac: Cmd)+ Tab 打開切換器、選中第 2 個
-   app;之後每拖 APPSW_STEP_PX 往右 Tab / 往左 Shift+Tab;放開 = 放掉 Alt/Cmd,
-   切到選中的 app。bar 上即時顯示選中的 app(有電腦視窗清單就用名稱)。 */
-#define APPSW_STEP_PX 50
-static int s_appsw_sel;   /* 切換器裡選中第幾個(0 = 目前的 app) */
-
-static void appsw_show_sel(void)
-{
-    if (!s_devbar_label || !lv_obj_is_valid(s_devbar_label))
-        return;
-    const pc_task_t *t = (s_appsw_sel < pc_link_task_count()) ? pc_link_task(s_appsw_sel) : NULL;
-    if (t && (t->app[0] || t->title[0]))
-    {
-        lv_label_set_text(s_devbar_label, t->app[0] ? t->app : t->title);
-        return;
-    }
-    lv_label_set_text_fmt(s_devbar_label, "%s %d", LV_EXT_STR_GET_BY_KEY(pc_app, "App"),
-                          s_appsw_sel + 1);
-}
-
-/* 鎖定方向:0 = 還沒過 slop、1 = 左右(app 切換器)、2 = 往上(拉出電腦視窗清單)。 */
-static lv_point_t s_appsw_start;
-#define APPSW_PULL_SLOP_PX 12
-
-static void lite_appsw_cb(lv_event_t *e)
-{
-    lv_event_code_t code = lv_event_get_code(e);
-    lv_indev_t *indev = lv_indev_get_act();
-    if (code == LV_EVENT_PRESSED)
-    {
-        s_devbar_travel = 0;
-        s_devbar_dragging = false;
-        s_appsw_axis = 0;
-        if (indev)
-            lv_indev_get_point(indev, &s_appsw_start);
-        return;
-    }
-    if (code == LV_EVENT_PRESSING)
-    {
-        if (!indev)
-            return;
-        lv_point_t p, v;
-        lv_indev_get_point(indev, &p);
-        lv_indev_get_vect(indev, &v);
-        int dx = p.x - s_appsw_start.x;
-        int dy = p.y - s_appsw_start.y;
-        if (s_appsw_axis == 0)
-        {
-            if (-dy > APPSW_PULL_SLOP_PX && -dy > LV_ABS(dx))
-            {
-                /* 往上拉 = 拉出跟錶盤下方同款的電腦視窗清單(founder 2026-12-05),
-                   跟著手指;放開時 pc_tasks_overlay_pull 決定開或縮回。 */
-                s_appsw_axis = 2;
-                s_devbar_dragging = true; /* 吃掉 CLICKED */
-            }
-            else if (LV_ABS(dx) > DEVBAR_SLOP_PX && LV_ABS(dx) >= LV_ABS(dy))
-            {
-                if (!pc_link_app_switch_begin())
-                    return;
-                s_appsw_axis = 1;
-                s_devbar_dragging = true; /* 吃掉放開後那顆 CLICKED */
-                s_devbar_travel = 0;      /* 之後的格數從這裡起算 */
-                s_appsw_sel = 1;
-                appsw_show_sel();
-                return;
-            }
-            else
-            {
-                return;
-            }
-        }
-        if (s_appsw_axis == 2)
-        {
-            pc_tasks_overlay_pull(dy < 0 ? -dy : 0, 0);
-            return;
-        }
-        s_devbar_travel += v.x;
-        /* 右拖 = 下一個。格數跟著手指:來回拖也對得上。 */
-        int want = 1 + (int)(s_devbar_travel / APPSW_STEP_PX);
-        if (want < 0)
-            want = 0;
-        while (s_appsw_sel < want)
-        {
-            pc_link_app_switch_step(+1);
-            s_appsw_sel++;
-        }
-        while (s_appsw_sel > want)
-        {
-            pc_link_app_switch_step(-1);
-            s_appsw_sel--;
-        }
-        appsw_show_sel();
-        return;
-    }
-    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST)
-    {
-        if (s_appsw_axis == 1)
-        {
-            s_appsw_axis = 0;
-            pc_link_app_switch_end();
-            devbar_update_name();
-        }
-        else if (s_appsw_axis == 2)
-        {
-            int up = 0;
-            if (indev && code == LV_EVENT_RELEASED)
-            {
-                lv_point_t p;
-                lv_indev_get_point(indev, &p);
-                up = s_appsw_start.y - p.y;
-                if (up < 0)
-                    up = 0;
-            }
-            pc_tasks_overlay_pull(up, 1); /* PRESS_LOST → 0 = 縮回 */
-        }
-        s_appsw_axis = 0;
-    }
-}
-
-/* 觸控板收起時(閒置 / 下拉 / 開 app)如果還按著 Alt,放掉。 */
-void hid_mouse_lite_appsw_cancel(void)
-{
-    if (s_appsw_axis == 1)
-        pc_link_app_switch_end();
-    s_appsw_axis = 0;
-    s_devbar_dragging = false;
-}
-#endif
-
 /* 手指在 bar 上的左右拖曳 = 換設備。tap 完全不受影響:沒過 slop 就沒有任何事發生,
    而過了 slop 的那一次按壓會把隨後那顆 CLICKED 吃掉(s_devbar_dragging)。 */
 static void devbar_press_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
-#ifdef APP_WATCH_LITE_OS
-    lite_appsw_cb(e); /* lite: the bar is the app switcher, never a device pager */
-    return;
-#endif
 
     if (code == LV_EVENT_PRESSED)
     {
@@ -13685,15 +13413,7 @@ void hid_mouse_enter_mode(void)
        (The 2026-07-02 "entry request crashes the LCPU" episodes were NOT
        this call — root cause was a use-after-free in the then-uncommitted
        watchface swipe-catcher WIP that rode along in the same builds.) */
-#ifdef APP_WATCH_LITE_OS
-    /* lite: the touchpad drives the computer link directly (pc_touchpad asks that
-       link for 15 ms itself). Pinning the PHONE link at FAST (15-35 ms, latency 0,
-       2M) on top only makes the two links fight for radio slots — the computer's
-       connection events get skipped and the cursor stutters. The phone stays at
-       the screen-on idle tier. */
-    if (!pc_link_connected())
-#endif
-        skaiwatch_ble_set_performance(BLE_PERF_FAST);
+    skaiwatch_ble_set_performance(BLE_PERF_FAST);
     app_control_set_mouse_mode(true);
 
     extern void set_status_bar_area_up_state(bool state);

@@ -767,43 +767,6 @@ static void handle_ai_providers(const uint8_t *pValue, uint16_t length)
     watch_ai_providers_set(mask);
 }
 
-/* phone→watch (DOWNLINK) KEY_INPUT_PREFS 0x35 {"air":N,"pad":N,"scroll":N,"idle":S} ——
-   觸控板/飛鼠手感。缺的或型別不對的欄位維持現值;clamp 在 watch_input_prefs_set。 */
-static void input_prefs_field(cJSON *root, const char *name, uint8_t *out)
-{
-    cJSON *it = cJSON_GetObjectItem(root, name);
-    if (cJSON_IsNumber(it) && it->valueint >= 0 && it->valueint <= 255)
-        *out = (uint8_t)it->valueint;
-}
-
-static void handle_input_prefs(const uint8_t *pValue, uint16_t length)
-{
-    if (pValue == NULL || length == 0 || length > 128)
-    {
-        LOG_W("skailink inputPrefs: bad length %u", (unsigned)length);
-        return;
-    }
-    char json[129];
-    memcpy(json, pValue, length);
-    json[length] = '\0';
-    cJSON *root = cJSON_Parse(json);
-    if (!cJSON_IsObject(root))
-    {
-        LOG_W("skailink inputPrefs: bad payload");
-        cJSON_Delete(root);
-        return;
-    }
-    watch_input_prefs_t p = *watch_input_prefs_get();
-    input_prefs_field(root, "air", &p.air_pct);
-    input_prefs_field(root, "pad", &p.pad_pct);
-    input_prefs_field(root, "scroll", &p.scroll_pct);
-    input_prefs_field(root, "idle", &p.idle_s);
-    cJSON_Delete(root);
-    LOG_I("skailink inputPrefs: air=%d pad=%d scroll=%d idle=%ds", p.air_pct, p.pad_pct,
-          p.scroll_pct, p.idle_s);
-    watch_input_prefs_set(&p);
-}
-
 void resolve_skailink_command(uint8_t key, uint8_t *pValue, uint16_t length)
 {
     switch ((SKAI_LINK_KEY)key)
@@ -933,9 +896,6 @@ void resolve_skailink_command(uint8_t key, uint8_t *pValue, uint16_t length)
         break;
     case KEY_AI_PROVIDERS:
         handle_ai_providers(pValue, length);
-        break;
-    case KEY_INPUT_PREFS:
-        handle_input_prefs(pValue, length);
         break;
     case KEY_PHONE_TABS:
         /* phone→watch (DOWNLINK): 手機前台的分頁清單,滑鼠模式左右切換跟著它走。 */

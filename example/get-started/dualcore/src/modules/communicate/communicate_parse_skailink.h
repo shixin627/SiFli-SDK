@@ -350,14 +350,6 @@ extern "C"
              桌面不在線/憑證失效 = 手機推一則 assistant 訊息說明原因,手錶照常顯示,不另設錯誤碼。
            Keep in lockstep with WatchProtocol.kt/.swift SKAILINK_KEY_AI_PROVIDERS. ── */
         KEY_AI_PROVIDERS = 0x31,
-        /* 0x32–0x34 保留不用:曾是經手機轉送的電腦視窗清單(lite OS),改走桌面 app 直連手錶
-           的 PC-link GATT 服務(hcpu/ble_pc_link_svc.c、ADR-0022 §5)。值不要重用。 */
-        /* phone→watch (DOWNLINK) 0x35 {"air":N,"pad":N,"scroll":N,"idle":S} —— 手機設定頁的
-           觸控板/飛鼠手感 slider。air/pad/scroll = 百分比(100 = 原手感,手錶 clamp 到 20..250),
-           idle = 觸控板閒置幾秒回錶盤(1..30)。缺的欄位維持現值(前向相容)。手錶存 prefs;
-           手機每次改值、每次連上都推一次。watch_input_prefs_get() 讀。
-           Keep in lockstep with WatchProtocol.kt SKAILINK_KEY_INPUT_PREFS. */
-        KEY_INPUT_PREFS = 0x35,
     } SKAI_LINK_KEY;
 
     /* Dispatched from communicate_parse.c for cmd_id == SKAI_LINK_COMMAND_ID.

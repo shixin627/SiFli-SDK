@@ -19,10 +19,6 @@
 #include "communicate_task.h"
 #include "lv_ext_resource_manager.h"
 
-#ifdef APP_WATCH_LITE_OS
-#include "pc_link.h"
-#endif
-
 #define DBG_TAG "app.top_panel"
 #define DBG_LVL DBG_LOG
 #include <rtdbg.h>
@@ -54,25 +50,10 @@ static bool s_opened = false;
 /* 滑鼠模式時「頂部往下拉」= 把錶盤跟手拉下來、settle 才退出滑鼠
    (R47:落點從「該欄媒體頁」改成錶盤)。reveal 本身不拆任何東西,直接同步呼叫安全;
    真正的退出由 clock 的 settle handler 做(那時 press 已交棒給 tileview)。 */
-#ifdef APP_WATCH_LITE_OS
-/* lite OS:下方 (1,2) 是電腦視窗列表,不是停車格,不能拿它當跟手退出的底。
-   頂部下拉 = 直接收起觸控板回錶盤。這裡在 hid_mouse 的觸控事件裡被呼叫,
-   拆它的 UI 要等事件跑完 → async。 */
-static void lite_exit_async_cb(void *unused)
-{
-    (void)unused;
-    pc_touchpad_hide();
-}
-#endif
-
 static void panel_reveal_cb(void)
 {
-#ifdef APP_WATCH_LITE_OS
-    lv_async_call(lite_exit_async_cb, NULL);
-#else
     extern void clock_main_mouse_pulldown_reveal(void);
     clock_main_mouse_pulldown_reveal();
-#endif
 }
 
 static void mouse_layer_ensure(void)
@@ -107,24 +88,6 @@ static void mouse_layer_prepare(void)
         lv_obj_clean(s_mouse_layer);
         hid_mouse_build_ui(s_mouse_layer);
     }
-#ifdef APP_WATCH_LITE_OS
-    /* lite:觸控板底不是純黑,是錶盤那張毛玻璃圖(founder 2026-12-06:「這樣才有
-       浮在錶盤上面的感覺」)。跟未連線浮層 / gaus_dial_img 同一張圖、同樣 2x,
-       放到圖層最底,觸控板 UI 疊在上面。lv_obj_clean 拆圖層時一起消失。 */
-    {
-        extern const void *clock_main_blur_img_src(void);
-        const void *src = clock_main_blur_img_src();
-        if (src)
-        {
-            lv_obj_t *frost = lv_img_create(s_mouse_layer);
-            lv_img_set_src(frost, src);
-            lv_img_set_zoom(frost, 256 * 2);
-            lv_obj_center(frost);
-            lv_obj_clear_flag(frost, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_move_background(frost);
-        }
-    }
-#endif
     /* backdrop 建在 build_ui 之後 = 圖層最後一個子物件 = 壓在觸控板 UI 之上；
        面板本身在 status_bar_bg_main 裡、又在圖層之上，夾在中間。 */
     s_backdrop = lv_obj_create(s_mouse_layer);
@@ -152,12 +115,7 @@ static void mouse_layer_activate(void)
     display_status_bar_area(3, false); /* 右緣 zone enter_mode 沒收，補收 */
     /* 控制目標由呼叫端在 settle 時選好（hid_mouse_ensure_active_device:上次控制
        的那台 → 預設挑一台）。registry 真的空才 active < 0 = 直控手機、不開 route。 */
-#ifdef APP_WATCH_LITE_OS
-    /* lite:滑鼠模式 = 電腦觸控板,BLE HID 直連電腦(不經手機中繼)。 */
-    pc_link_select_hid_target();
-#else
     ble_hid_mouse_set_app_route(hid_mouse_active_device_index() >= 0);
-#endif
     LOG_I("[top_panel] mouse mode ON");
 }
 
@@ -272,22 +230,11 @@ void lv_top_panel_set_backdrop_opa(uint8_t opa)
     lv_obj_set_style_bg_opa(s_backdrop, (lv_opa_t)opa, 0);
 }
 
-/* lite OS 又有水平 pager 了(通知 | 控制中心,由 clock 建在上 tile 裡)。通知列表
-   拖曳中央卡時會呼叫這裡關掉 pager 的水平捲動,放開再打開。非 lite = 沒有 pager,no-op。 */
-static lv_obj_t *s_hpager = NULL;
-void lv_top_panel_set_hpager(lv_obj_t *pager)
-{
-    s_hpager = pager;
-}
-
+/* ADR-0020 之後面板內沒有水平 pager 了。通知列表的中央卡拖曳仍會呼叫這裡
+   （它不知道 pager 沒了），保留成 no-op 讓呼叫端零改動。 */
 void lv_top_panel_set_hor_enabled(bool enabled)
 {
-    if (s_hpager == NULL || !lv_obj_is_valid(s_hpager))
-        return;
-    if (enabled)
-        lv_obj_add_flag(s_hpager, LV_OBJ_FLAG_SCROLLABLE);
-    else
-        lv_obj_clear_flag(s_hpager, LV_OBJ_FLAG_SCROLLABLE);
+    (void)enabled;
 }
 
 /* 面板不再有設備列 / 媒體頁；R47 之後右側也只有固定一格的控制中心 + App List，
@@ -332,7 +279,6 @@ void lv_top_panel_deinit(void)
     s_layer_parent = NULL;
     s_tile = NULL;
     s_opened = false;
-    s_hpager = NULL;
 }
 
 lv_obj_t *lv_top_panel_create(lv_obj_t *tile, lv_obj_t *layer_parent)

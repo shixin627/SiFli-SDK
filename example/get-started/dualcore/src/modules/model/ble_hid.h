@@ -230,16 +230,6 @@ uint8_t ble_hid_get_conn_idx(void);
  */
 void ble_hid_reset_on_disconnect(void);
 
-/** Per-link teardown: clears this link's HID subscription and resets the
- *  CCCD flags only once no subscriber is left (phone + PC can both be up). */
-void ble_hid_on_link_down(uint8_t conn_idx);
-
-/** Bit n set = conn_idx n has subscribed to a HID input report. */
-uint8_t ble_hid_subscriber_mask(void);
-
-/** Treat a bonded host link as subscribed (it won't rewrite CCCDs on reconnect). */
-void ble_hid_assume_subscribed(uint8_t conn_idx);
-
 /**
  * @brief Route the mouse primitives to the phone (SKAI_LINK) instead of BLE HID.
  *
@@ -299,9 +289,6 @@ bool BLE_HID_Mouse_Touch_Release(uint16_t x, uint16_t y);
 /* Keyboard Control Functions */
 void BLE_HID_Send_String(const char *str);
 void BLE_HID_Keyboard_Multitask(bool state);
-void BLE_HID_Keyboard_Combo(uint8_t modifier, uint8_t key);
-/** Press (down) or release one key / modifier and send the report right away. */
-void BLE_HID_Keyboard_Key(uint8_t usage, bool down);
 void BLE_HID_keyboard_Shift(bool state);
 void BLE_HID_keyboard_go_home(void);
 void BLE_HID_computer_zoom(uint8_t device, bool state);

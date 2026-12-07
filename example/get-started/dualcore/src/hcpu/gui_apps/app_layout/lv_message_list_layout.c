@@ -3071,16 +3071,6 @@ static rt_timer_t dial_header_music_pause_timer = NULL;
 static void dial_header_music_pause_timer_stop(void);
 static void dial_header_music_pause_timer_start(void);
 
-/* lite OS: charging takes over the header (founder 2026-12-07: no charging app pop-up;
-   the media icon slot pulses the charging glyph, the media title line shows the battery
-   %). Priority: a fresh notification (8 s) > charging > music. Music state keeps being
-   tracked underneath and comes back when the cable is pulled. Always false outside
-   lite, so the guards below cost nothing there. */
-static bool dial_header_charge_active = false;
-static void dial_header_show_charge(void);
-static void dial_header_charge_anim_stop(void);
-void dial_header_charge_refresh(void);
-
 static void dial_header_apply_hidden_state(void)
 {
     if (lv_obj_is_valid(dial_header_bg))
@@ -3142,13 +3132,6 @@ static void dial_header_restore_music(void)
 {
     if (!lv_obj_is_valid(dial_header_bg))
         return;
-    if (dial_header_charge_active)
-    {
-        char *t = get_media_title();
-        dial_header_music_active = t && t[0] != '\0';
-        dial_header_show_charge();
-        return;
-    }
     char *media_title = get_media_title();
     if (media_title && media_title[0] != '\0')
     {
@@ -3184,12 +3167,7 @@ static void dial_header_shrink_timer_cb(lv_timer_t *timer)
     dial_header_shrink_timer = NULL;
     dial_header_shrink_duration_ms = 0;
     dial_header_showing_notification = false;
-    if (dial_header_charge_active)
-    {
-        dial_header_was_music_before_notif = false;
-        dial_header_show_charge();
-    }
-    else if (dial_header_was_music_before_notif || dial_header_music_active)
+    if (dial_header_was_music_before_notif || dial_header_music_active)
     {
         dial_header_was_music_before_notif = false;
         dial_header_restore_music();
@@ -3213,7 +3191,6 @@ static void dial_header_show_notification(void)
     /* Cancel any ongoing fadeout animation to prevent it from overriding the
      * opacity we set below */
     lv_anim_del(dial_header_bg, dial_header_fadeout_exec_cb);
-    dial_header_charge_anim_stop();
     uint32_t count = notification_center_get_info_count();
     if (count > 0)
     {
@@ -3303,8 +3280,8 @@ void handle_dial_header_media_title(char *media_title_text)
         if (lv_obj_is_valid(dial_header_red_dot))
             lv_obj_add_flag(dial_header_red_dot, LV_OBJ_FLAG_HIDDEN);
         /* Only update header if not currently showing a notification with timer
-           (or charging, which owns the header while plugged in) */
-        if (!dial_header_shrink_timer && !dial_header_charge_active)
+         */
+        if (!dial_header_shrink_timer)
         {
             /* Cancel any ongoing fadeout animation so it won't hide us */
             lv_anim_del(dial_header_bg, dial_header_fadeout_exec_cb);
@@ -3324,7 +3301,7 @@ void handle_dial_header_media_title(char *media_title_text)
     else
     {
         dial_header_music_active = false;
-        if (!dial_header_shrink_timer && !dial_header_charge_active)
+        if (!dial_header_shrink_timer)
         {
             /* Media cleared (empty title — e.g. the phone's edge-triggered
                invalidation sent on every BLE reconnect). Stay in the media
@@ -3343,8 +3320,8 @@ static void handle_dial_header_media_img(void *param)
         return;
     if (!dial_header_music_active)
         return;
-    /* Don't update image while notification is displayed (or charging) */
-    if (dial_header_shrink_timer || dial_header_charge_active)
+    /* Don't update image while notification is displayed */
+    if (dial_header_shrink_timer)
         return;
     char *img_data = (char *)param;
     if (img_data && img_data[0] != '\0')
@@ -3582,110 +3559,6 @@ void lv_dial_header_builder(lv_obj_t *parent)
     lv_obj_set_style_bg_opa(houch_obj, LV_OPA_TRANSP, 0);
     lv_obj_align(houch_obj, LV_ALIGN_CENTER, 0, 0);
     lv_obj_add_event_cb(houch_obj, dial_header_event_cb, LV_EVENT_CLICKED, NULL);
-
-    dial_header_charge_active = false;
-    dial_header_charge_refresh();
-}
-
-/* ---- charging lane (lite OS) ---------------------------------------------- */
-
-/* IMG_CHARGING is 110x166: 154/256 fits its height into the 100 px slot. The pulse
-   is the battery app's (0.7 -> 1.0, 1 s each way), around that fitted size. */
-#define CHARGE_IMG_ZOOM_FIT 154
-#define CHARGE_IMG_ZOOM_MIN (CHARGE_IMG_ZOOM_FIT * 7 / 10)
-
-static void dial_header_charge_zoom_exec(void *img, int32_t v)
-{
-    lv_img_set_zoom((lv_obj_t *)img, (uint16_t)v);
-}
-
-static void dial_header_charge_anim_stop(void)
-{
-    if (lv_obj_is_valid(dial_header_img) &&
-        lv_anim_del(dial_header_img, dial_header_charge_zoom_exec))
-    {
-        /* back to the media / notification geometry */
-        lv_obj_set_size(dial_header_img, 100, 100);
-        lv_img_set_zoom(dial_header_img, 254);
-        lv_obj_align(dial_header_img, LV_ALIGN_CENTER, 0, 0);
-    }
-}
-
-static void dial_header_charge_text(void)
-{
-    char pct[8];
-    rt_snprintf(pct, sizeof(pct), "%d%%", (int)SkaiWatchSys.battery_level_value);
-    lv_label_set_text(dial_header_content, pct);
-    lv_label_set_text(dial_header_title,
-                      SkaiWatchSys.charger_status == ChargingComplete
-                          ? LV_EXT_STR_GET_BY_KEY(charge_full, "Charged")
-                          : LV_EXT_STR_GET_BY_KEY(charging, "Charging"));
-}
-
-/* Same look as the music header (dimmed glyph behind the text, battery % on the
-   title line), the glyph pulsing like the old charging screen. */
-static void dial_header_show_charge(void)
-{
-    if (!lv_obj_is_valid(dial_header_bg))
-        return;
-    lv_anim_del(dial_header_bg, dial_header_fadeout_exec_cb);
-    if (lv_obj_is_valid(dial_header_red_dot))
-        lv_obj_add_flag(dial_header_red_dot, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_style_img_opa(dial_header_img, LV_OPA_30, 0);
-    lv_obj_set_style_img_opa(dial_header_bg_mask, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_opa(dial_header_title, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_opa(dial_header_content, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_opa(dial_header_bg, 30, 0);
-    lv_obj_set_style_bg_opa(dial_header_bg, 15, 0);
-    lv_obj_clear_flag(dial_header_bg, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(dial_header_bg_mask, LV_OBJ_FLAG_HIDDEN);
-    dial_header_charge_text();
-
-    if (lv_anim_get(dial_header_img, dial_header_charge_zoom_exec))
-        return; /* already pulsing */
-    lv_img_set_src(dial_header_img, IMG_CHARGING);
-    lv_obj_set_size(dial_header_img, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_img_set_zoom(dial_header_img, CHARGE_IMG_ZOOM_FIT);
-    lv_obj_align(dial_header_img, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_clear_flag(dial_header_img, LV_OBJ_FLAG_HIDDEN);
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, dial_header_img);
-    lv_anim_set_exec_cb(&a, dial_header_charge_zoom_exec);
-    lv_anim_set_values(&a, CHARGE_IMG_ZOOM_MIN, CHARGE_IMG_ZOOM_FIT);
-    lv_anim_set_time(&a, 1000);
-    lv_anim_set_playback_time(&a, 1000);
-    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-    lv_anim_start(&a);
-}
-
-/* GUI thread (ui_handler on CHARGE_STATUS / BATTERY_LEVEL, the header builder, the
-   face's resume): bring the header in line with SkaiWatchSys. Idempotent. */
-void dial_header_charge_refresh(void)
-{
-#ifdef APP_WATCH_LITE_OS
-    if (!lv_obj_is_valid(dial_header_bg))
-        return;
-    bool charging = SkaiWatchSys.charger_status > NoCharge;
-    if (charging)
-    {
-        dial_header_charge_active = true;
-        /* A notification on screen keeps it; its shrink timer comes back here. */
-        if (!dial_header_shrink_timer)
-            dial_header_show_charge();
-        return;
-    }
-    if (!dial_header_charge_active)
-        return;
-    dial_header_charge_active = false;
-    dial_header_charge_anim_stop();
-    if (dial_header_shrink_timer)
-        return; /* the notification's shrink decides what comes next */
-    if (dial_header_music_active && !dial_header_music_hidden_by_pause)
-        dial_header_restore_music();
-    else
-        dial_header_show_as_red_dot();
-#endif
 }
 
 static bool dial_header_music_need_hidden_by_pause = false;
@@ -3696,8 +3569,7 @@ void dial_header_music_pause_cb(void)
     dial_header_music_active = false;
 
     /* Fade out the dial header (same animation as notification shrink) */
-    if (!dial_header_charge_active)
-        dial_header_show_as_red_dot();
+    dial_header_show_as_red_dot();
 
     /* Re-scroll message list to first notification instead of media widget */
     if (p_app_notification && p_app_notification->list &&
@@ -3805,12 +3677,7 @@ void dial_header_on_resume(void)
         /* Timer expired during sleep — jump to end state without animation. */
         dial_header_shrink_duration_ms = 0;
         dial_header_showing_notification = false;
-        if (dial_header_charge_active)
-        {
-            dial_header_was_music_before_notif = false;
-            dial_header_show_charge();
-        }
-        else if (dial_header_was_music_before_notif || dial_header_music_active)
+        if (dial_header_was_music_before_notif || dial_header_music_active)
         {
             dial_header_was_music_before_notif = false;
             dial_header_restore_music();
@@ -3834,7 +3701,6 @@ void dial_header_on_resume(void)
 
 void dial_media_header_init(void)
 {
-    dial_header_charge_refresh();
     lvgl_msg_handler.handle_dial_media_header_img =
         handle_dial_header_media_img;
     lvgl_msg_handler.handle_dial_header_new_notification =
@@ -3917,12 +3783,7 @@ rt_int32_t notification_on_resume(void)
     dial_header_shrink_duration_ms = 0;
     dial_header_showing_notification = false;
     dial_header_was_music_before_notif = false;
-    if (dial_header_charge_active)
-    {
-        /* 充電中 → header 一直顯示充電 */
-        dial_header_show_charge();
-    }
-    else if (dial_header_music_active)
+    if (dial_header_music_active)
     {
         /* 音樂一直要在 → 還原音樂 header */
         dial_header_restore_music();

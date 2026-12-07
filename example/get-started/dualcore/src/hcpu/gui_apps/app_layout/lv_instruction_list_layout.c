@@ -1330,7 +1330,6 @@ void instruction_list_set_voice_transcript(const char *text)
 
 void set_indicator_dots_visible(bool visible)
 {
-    if (p_instruction_list_layout == NULL) return; /* list UI not built (yet) */
     if (is_indicator_dots_visible == visible)
         return;
     is_indicator_dots_visible = visible;
@@ -5757,7 +5756,6 @@ void animate_open_ai_widget(void)
 
 bool instruction_list_layout_open_voice(void)
 {
-    if (p_instruction_list_layout == NULL) return false; /* list UI not built (yet) */
     extern bool get_bluetooth_connection_status(void);
     extern void instruction_list_cancel_open(void);
     if (!get_bluetooth_connection_status()) {
@@ -5949,7 +5947,6 @@ static void lmic_close_shrink_cb(lv_anim_t *a)
 
 void close_ai_widget(void)
 {
-    if (p_instruction_list_layout == NULL) return; /* list UI not built (yet) */
     extern void clear_skai_widget_ai_reply(void);
     /* A scroll collapses just the box (keep the list up); every other close path
        slides the whole list out. Consume the one-shot flag FIRST so it can't leak
@@ -6181,7 +6178,6 @@ void instruction_list_layout_close_now(void)
 
 void tap_on_ai_widget(void)
 {
-    if (p_instruction_list_layout == NULL) return; /* list UI not built (yet) */
     /* No Bluetooth gate (matches the right device_pager skaibar): the box opens
        on a single tap regardless of connection. The v2t start below is guarded
        to real hardware, so no phone just means no transcript — the box still
@@ -6964,7 +6960,6 @@ static void list_item_click_event_cb(lv_event_t *evt)
 /** ADR-0020:左頁 actions 區段的點擊入口。 */
 void instruction_list_activate_index(uint8_t i)
 {
-    if (p_instruction_list_layout == NULL) return; /* list UI not built (yet) */
     LOG_W("[act] index=%u cnt=%u", (unsigned)i, (unsigned)list_item_count);
     if (i >= list_item_count)
         return;
@@ -7039,9 +7034,7 @@ static uint32_t lc_accent_of(const list_item_t *it, uint8_t ai)
 #ifdef APP_ID_SETTING
         {APP_ID_SETTING, 0x56606E},
 #endif
-#ifdef APP_ID_BATTERY
         {APP_ID_BATTERY, 0x3B6B8F},
-#endif
     };
     if (it->open_app[0] != '\0')
         for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++)
@@ -7181,10 +7174,7 @@ static bool lc_live_sub(const list_item_t *it, uint8_t ai, char *buf, size_t n)
         return true;
     }
 #endif
-    if (has_app && (false
-#ifdef APP_ID_BATTERY
-                    || strcmp(app, APP_ID_BATTERY) == 0
-#endif
+    if (has_app && (strcmp(app, APP_ID_BATTERY) == 0
 #ifdef APP_ID_SETTING
                     || strcmp(app, APP_ID_SETTING) == 0
 #endif
@@ -7875,7 +7865,7 @@ static void scroll_center_item(lv_obj_t *list, uint16_t target);
 
 static void reset_list_internal(void)
 {
-    if (p_instruction_list_layout == NULL || p_instruction_list_layout->list == NULL)
+    if (p_instruction_list_layout->list == NULL)
     {
         return;
     }
@@ -9205,8 +9195,7 @@ bool instruction_list_layout_prepare(const char *focused_id)
     bool built = false;
     s_prepared_focus = focused_id;
     s_prepared_started = false;
-    if (p_instruction_list_layout == NULL ||
-        (!instruction_list_is_visible() && !s_preparing_open)) return true; /* Model only. */
+    if (!instruction_list_is_visible() && !s_preparing_open) return true; /* Model only. */
     if (s_list_sliding_out || left_cards_busy() ||
         (!s_preparing_open && (instruction_list_ui_is_released() || is_user_touching_screen())) ||
         !lv_obj_is_valid(p_instruction_list_layout->list)) return false;
@@ -9345,8 +9334,7 @@ void instruction_list_layout_publish(const char *focused_id)
     }
     if (!instruction_list_reapply_view_filter())
         refresh_custom_instructions();
-    if (p_instruction_list_layout != NULL && /* list UI not built (yet) */
-        (s_preparing_view || instruction_list_is_visible()))
+    if (s_preparing_view || instruction_list_is_visible())
         lv_obj_update_layout(p_instruction_list_layout->p_instruction_list_bg);
     s_publishing_focus = previous_focus;
 }

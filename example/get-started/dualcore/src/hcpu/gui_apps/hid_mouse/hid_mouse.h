@@ -130,12 +130,6 @@ void hid_mouse_ensure_active_device(void);
 void hid_mouse_resync_active_target(void);
 /** 把控制目標退回「當前連線的手機」（清 active + 關 app_route，回 BLE HID 直連）。 */
 void hid_mouse_clear_active_device(void);
-#ifdef APP_WATCH_LITE_OS
-/** lite:剛叫出觸控板的那根手指交給觸控板 —— 這一按只移游標、不點。 */
-void hid_mouse_lite_summon_press(void);
-/** lite:觸控板收起時放掉 app 切換器按住的 Alt/Cmd。 */
-void hid_mouse_lite_appsw_cancel(void);
-#endif
 
 /**
  * @brief 建一頁媒體控制（曲名 + 上/播/下 + 音量）到 @p parent，回傳該頁物件。

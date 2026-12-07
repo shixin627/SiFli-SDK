@@ -306,11 +306,6 @@ static void process_lvgl_message(lvgl_msg_t *msg)
         {
             lvgl_msg_handler.handle_battery_percentage(msg->data.battery_level);
         }
-        {
-            /* lite OS: the face header's charging lane shows the % (no-op elsewhere). */
-            extern void dial_header_charge_refresh(void);
-            dial_header_charge_refresh();
-        }
         // trigger_activity();
         break;
 
@@ -319,10 +314,6 @@ static void process_lvgl_message(lvgl_msg_t *msg)
         {
             lvgl_msg_handler.handle_charge_status(&msg->data.charge_status);
             // trigger_activity();
-        }
-        {
-            extern void dial_header_charge_refresh(void);
-            dial_header_charge_refresh();
         }
         break;
 
@@ -639,15 +630,6 @@ static void process_lvgl_message(lvgl_msg_t *msg)
         phone_tabs_apply_pending();
         break;
     }
-
-#ifdef APP_WATCH_LITE_OS
-    case LVGL_MSG_TYPE_PC_TASKS_RAW:
-    {
-        extern void pc_link_apply_pending_tasks(void);
-        pc_link_apply_pending_tasks();
-        break;
-    }
-#endif
 
     case LVGL_MSG_TYPE_VOICE_AI_RESULT_RAW:
     {

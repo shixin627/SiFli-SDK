@@ -19,19 +19,6 @@ SYS_DIR = os.path.join(SCRIPT_DIR, "watchOS", "sys")
 WATCHFACE_DIR = os.path.join(SCRIPT_DIR, "watchOS", "watchface")
 
 
-RTCONFIG_H = os.path.join(SCRIPT_DIR, "build_sf32lb56-watch_hcpu", "rtconfig.h")
-
-
-def is_lite_build():
-    """True when the last watch build had APP_WATCH_LITE_OS on."""
-    try:
-        with open(RTCONFIG_H, 'r', encoding='utf-8', errors='ignore') as f:
-            return re.search(r'#define\s+APP_WATCH_LITE_OS\s', f.read()) is not None
-    except OSError:
-        print(f"Warning: {RTCONFIG_H} not found, assuming lite OS build")
-        return True
-
-
 def read_version_from_header():
     """Read version number from header file"""
     try:
@@ -39,15 +26,7 @@ def read_version_from_header():
             content = f.read()
 
         # Extract version components using regex
-        # Lite OS has its own major (watch_global_data.h: #ifdef APP_WATCH_LITE_OS
-        # → first VERSION_MAJOR, #else → second). Pick by the watch build's config.
-        majors = re.findall(r'#define\s+VERSION_MAJOR\s+(\d+)', content)
-        major = None
-        if majors:
-            idx = 0
-            if len(majors) > 1 and not is_lite_build():
-                idx = 1
-            major = re.match(r'(\d+)', majors[idx])
+        major = re.search(r'#define\s+VERSION_MAJOR\s+(\d+)', content)
         minor = re.search(r'#define\s+VERSION_MINOR\s+(\d+)', content)
         revision = re.search(r'#define\s+VERSION_REVISION\s+(\d+)', content)
 

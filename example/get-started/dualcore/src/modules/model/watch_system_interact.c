@@ -380,7 +380,7 @@ void motor_pattern_stop(void)
 
 void interact_find_watch(void)
 {
-    AppIntent appIntent = {0}; /* param 必須是 NULL:未初始化時 watch_run_app_by_intent 會把 stack 垃圾當字串讀 */
+    AppIntent appIntent;
     strcpy(appIntent.app_id, APP_ID_INTERACT);
     strcpy(appIntent.intent, "find_me");
     watch_run_app_by_intent(&appIntent);
@@ -440,7 +440,7 @@ void interact_bat_low_level(bool enable)
 {
     if (enable)
     {
-        AppIntent appIntent = {0};
+        AppIntent appIntent;
         strcpy(appIntent.app_id, APP_ID_INTERACT);
         strcpy(appIntent.intent, "low_power_warning");
         watch_run_app_by_intent(&appIntent);
@@ -455,7 +455,7 @@ void interact_show_qrcode(const char *qrcode)
 {
     LOG_D("[interact_show_qrcode] QRCODE:%s", qrcode);
     strcpy(qrcode_data, qrcode);
-    AppIntent appIntent = {0};
+    AppIntent appIntent;
     strcpy(appIntent.app_id, APP_ID_INTERACT);
     strcpy(appIntent.intent, "show_qrcode");
     watch_run_app_by_intent(&appIntent);

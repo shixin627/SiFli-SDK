@@ -1068,17 +1068,7 @@ static void bloc_notify_charge_status(uint8_t status)
     refresh_charge_icon();
     commu_send_charge_status();
 
-    #ifdef APP_WATCH_LITE_OS
-    /* lite: no charging app (founder 2026-12-07) — the face's top header turns into
-       the charging indicator instead (lv_message_list_layout.c charging lane). This
-       runs on the peripheral thread, so hand it to the GUI thread. */
-    {
-        lvgl_msg_t msg = {0};
-        msg.type = LVGL_MSG_TYPE_CHARGE_STATUS;
-        msg.data.charge_status = status > NoCharge;
-        lvgl_send_msg(msg);
-    }
-    #elif CHARGE_INTERACT_ENABLE
+    #if CHARGE_INTERACT_ENABLE
     if (status > NoCharge)
     {
         gui_app_run(APP_ID_BATTERY);

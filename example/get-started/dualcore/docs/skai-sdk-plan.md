@@ -239,7 +239,7 @@ Pebble 的 `Window` stack + 4 鍵（Up/Select/Down/Back）語意在 1 鍵圓形�
 
 - **Tier 0** 維持單頁滾動（現況），零成本。
 - **Tier 1** 提供 `skai_window` 但語意重定義：`back` = 右滑手勢、`select` = 點擊、上下 = 觸控滾動、單一實體鍵 = 回錶面。
-- 圓形螢幕的 layout helper（`skai_layout_arc` / 安全區）要內建，否則第三方一定畫出被切角的 UI。
+- 圓形螢幕的 layout helper（`skai_layout_arc` / 安全區）要內建，否則第三方一定畫出被切角的 UI。UI 規範對齊 `C:\skaiwalk\.claude\skills\Skaiwalk_UI\SKILL.md`。
 
 ### 2.5 套件簽章 —— **開發者自簽模式（已定案）**
 
@@ -382,7 +382,7 @@ app 自己畫的指示器對惡意 app 完全無效 —— 不畫就好了。所
 
 現有的 mic bar（`lv_instruction_list_layout.c` 的 `s_global_bar_layer`，通知回覆頁下方那顆圓形 icon）已經有「麥克風開啟 + 是否有人聲」的呈現，人聲判定走 `BSP_USING_WEBRTC_VAD`（`bloc_v2t` 的 `vad_inst`）。
 
-**所以工作項不是設計新視覺，是把它從 app 層元件升級成綁定 capture refcount 的系統層指示器**，讓所有路徑（內建 app、外部 JS app、背景服務）共用同一個。
+**所以工作項不是設計新視覺，是把它從 app 層元件升級成綁定 capture refcount 的系統層指示器**，讓所有路徑（內建 app、外部 JS app、背景服務）共用同一個。視覺規格與擺放位置依 `C:\skaiwalk\.claude\skills\Skaiwalk_UI\SKILL.md`（466 圓形螢幕的安全區與一致性由該規範定，不在本文件決定）。
 
 #### 兩個配套限制（否則指示器會被繞過）
 

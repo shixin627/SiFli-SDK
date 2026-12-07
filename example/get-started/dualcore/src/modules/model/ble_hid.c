@@ -82,10 +82,6 @@ static struct touch_state hid_touch_state;
 
 static uint8_t ctrl_point;
 static uint8_t g_conn_idx = 0;
-/* 哪些連線訂閱了 HID 報告(bit n = conn_idx n)。CCCD 旗標是全域的,但手機與電腦可以
-   同時連著(lite OS):只有最後一個 HID 訂閱者斷線時才能清旗標,否則手機一斷電腦的
-   觸控板就死了。 */
-static uint8_t s_hid_sub_mask = 0;
 static ble_hid_data_t *g_hid_data = NULL;
 
 /* Device-page trackpad relay switch. When set, the BLE_HID_Mouse_* primitives
@@ -665,10 +661,6 @@ uint8_t ble_hids_gatts_set_cbk(uint8_t conn_idx, sibles_set_cbk_t *para)
     if (!g_hid_data)
         return 0;
 
-    if (conn_idx < 8 && para->len > 0 && para->idx != HIDS_IDX_CTRL_VAL &&
-        *(para->value) != 0)
-        s_hid_sub_mask |= (uint8_t)(1u << conn_idx);
-
     LOG_I("HIDS set: idx=%d", para->idx);
     switch (para->idx)
     {
@@ -1033,105 +1025,15 @@ void ble_hid_reset_on_disconnect(void)
 #endif
 }
 
-void ble_hid_on_link_down(uint8_t conn_idx)
-{
-    if (conn_idx < 8)
-        s_hid_sub_mask &= (uint8_t)~(1u << conn_idx);
-    if (s_hid_sub_mask == 0)
-        ble_hid_reset_on_disconnect();
-}
-
-uint8_t ble_hid_subscriber_mask(void)
-{
-    return s_hid_sub_mask;
-}
-
-/* A bonded HID host (Windows) does NOT rewrite its CCCDs when it reconnects —
-   per the spec the server is expected to remember them across the bond, and we
-   keep them only in RAM. After a watch reboot the computer is therefore linked,
-   bonded and listening, but nothing here says so and every report is dropped.
-   Callers that have identified a bonded computer link use this to restore it. */
-void ble_hid_assume_subscribed(uint8_t conn_idx)
-{
-    if (!g_hid_data || conn_idx >= 8 || (s_hid_sub_mask & (1u << conn_idx)))
-        return;
-    s_hid_sub_mask |= (uint8_t)(1u << conn_idx);
-#ifdef HID_CONSUMER
-    g_hid_data->is_consumer_config_on = 1;
-#endif
-#ifdef HID_MOUSE
-    g_hid_data->is_mouse_config_on = 1;
-#endif
-#ifdef HID_KEYBOARD
-    g_hid_data->is_keyboard_config_on = 1;
-#endif
-    LOG_I("HID: conn %d assumed subscribed (bonded host, no CCCD rewrite)", conn_idx);
-}
-
 /**********************HID Input Functions - Mouse
  * ****************************************************/
 
 #ifdef HID_MOUSE
-/* Pointer motion that did not fit in the controller's TX queue, merged into the
-   next move report. Bounded so a stalled link never lands one huge jump when it
-   recovers. Touched by the GUI thread (trackpad) and the IMU thread (air mouse). */
-#define MOUSE_MOVE_PENDING_MAX 256
-static int s_move_pend_x, s_move_pend_y;
-
-static void move_pending_add(int *pend, int v)
-{
-    v += *pend;
-    if (v > MOUSE_MOVE_PENDING_MAX)
-        v = MOUSE_MOVE_PENDING_MAX;
-    else if (v < -MOUSE_MOVE_PENDING_MAX)
-        v = -MOUSE_MOVE_PENDING_MAX;
-    *pend = v;
-}
-
-static int8_t move_pending_take(int *pend)
-{
-    int v = *pend;
-    if (v > 127)
-        v = 127;
-    else if (v < -127)
-        v = -127;
-    *pend -= v;
-    return (int8_t)v;
-}
-
 void BLE_HID_Mouse_Move(int8_t dx, int8_t dy)
 {
     if (ble_hid_mouse_relay_route()) { commu_send_mouse_move(dx, dy); return; }
-    if (!g_hid_data || !g_hid_data->is_mouse_config_on)
-        return;
-
-    rt_enter_critical();
-    move_pending_add(&s_move_pend_x, dx);
-    move_pending_add(&s_move_pend_y, dy);
-    struct mouse_state r = hid_mouse_state; /* current buttons (drag keeps left held) */
-    r.x = move_pending_take(&s_move_pend_x);
-    r.y = move_pending_take(&s_move_pend_y);
-    r.wheel = 0;
-    r.pan = 0;
-    rt_exit_critical();
-    if (r.x == 0 && r.y == 0)
-        return;
-
-    sibles_value_t value;
-    value.hdl = g_hid_data->srv_handle;
-    value.idx = HIDS_MOUSE_IDX_REPORT_VAL;
-    value.len = sizeof(r);
-    value.value = (uint8_t *)&r;
-    if (sibles_write_value(g_conn_idx, &value) == (int)sizeof(r))
-        return;
-    /* TX queue full: keep the motion for the next report. The old path
-       (mouse_report_send) slept 50 ms per retry on the caller — the GUI or IMU
-       thread — so the cursor froze, then got the stale motion in a burst. Moves
-       arrive every ~10-30 ms, so the next one carries this along. */
-    rt_enter_critical();
-    move_pending_add(&s_move_pend_x, r.x);
-    move_pending_add(&s_move_pend_y, r.y);
-    rt_exit_critical();
+    hid_mouse_state_set(hid_mouse_state.buttons, dx, dy, 0, 0);
+    mouse_report_send((uint8_t *)&hid_mouse_state, sizeof(hid_mouse_state));
 }
 
 void BLE_HID_Mouse_Wheel_Scroll(int8_t delta)
@@ -1151,13 +1053,6 @@ void BLE_HID_Mouse_Pan_Scroll(int8_t delta)
 static void BLE_HID_Mouse_LeftPress(void)
 {
     if (ble_hid_mouse_relay_route()) { commu_send_mouse_button(0, 1); return; }
-#ifdef APP_WATCH_LITE_OS
-    {
-        /* pc_link.c: a click into the computer's multitask view closes it. */
-        extern void pc_link_pointer_pressed(void);
-        pc_link_pointer_pressed();
-    }
-#endif
     hid_mouse_state_set(1, 0, 0, 0, 0);
     mouse_report_send((uint8_t *)&hid_mouse_state, sizeof(hid_mouse_state));
 }
@@ -1251,62 +1146,6 @@ static uint16_t   s_press_start_x = 0;   /* position of the most recent press (u
 static uint16_t   s_press_start_y = 0;
 
 static int mouse_sq_dist(int dx, int dy) { return dx * dx + dy * dy; }
-
-/* Long-press entered from a quick 2nd tap (double-tap-and-hold = drag). Released
-   without moving = it was a plain double-tap: the left down/up of the hold is the
-   2nd click and the deferred 1st click never went out, so one more click makes it
-   a real double-click on the host (founder 2026-12-05: "快速點兩下沒有偵測到"). */
-static bool s_dbl_tap_hold  = false;
-static bool s_dbl_tap_moved = false;
-static rt_tick_t s_dbl_tap_tick;
-#define MOUSE_DOUBLETAP_HOLD_MAX_MS 300 /* held longer = meant to drag, not a double-click */
-
-#ifdef APP_WATCH_LITE_OS
-/* lite: the 1st tap already clicked on lift; a 2nd press soon after at the same
-   place is a tap-drag (hid_mouse.c takes it with ble_hid_mouse_take_tap and runs
-   its 1:1 drag: left button down, lifting at once = the 2nd click of a
-   double-click, sliding = selecting text; founder 2026-12-06). */
-static bool s_lite_tap_valid;
-static rt_tick_t s_lite_tap_tick;
-static uint16_t s_lite_tap_x, s_lite_tap_y;
-#endif
-
-/* A tap just clicked at (x, y): a 2nd press soon after there becomes a tap-drag.
-   Called after the click went out (it blocks ~200 ms), from both click paths —
-   this file's (finger stayed put) and hid_mouse's (finger drifted a few px, which
-   cancels the state here but is still a tap there). No-op outside lite. */
-void ble_hid_mouse_note_tap(uint16_t x, uint16_t y)
-{
-#ifdef APP_WATCH_LITE_OS
-    s_lite_tap_valid = true;
-    s_lite_tap_tick = rt_tick_get();
-    s_lite_tap_x = x;
-    s_lite_tap_y = y;
-#else
-    (void)x;
-    (void)y;
-#endif
-}
-
-/* hid_mouse.c, on a press at (x, y): true (once) when it lands soon after a tap
-   and close to it = this press is a tap-drag. */
-bool ble_hid_mouse_take_tap(uint16_t x, uint16_t y)
-{
-#ifdef APP_WATCH_LITE_OS
-    if (!s_lite_tap_valid)
-        return false;
-    s_lite_tap_valid = false; /* one tap-drag per tap: a 3rd tap is a plain tap */
-    int ddx = (int)x - (int)s_lite_tap_x;
-    int ddy = (int)y - (int)s_lite_tap_y;
-    return (rt_tick_get() - s_lite_tap_tick) <
-               rt_tick_from_millisecond(MOUSE_DOUBLECLICK_WINDOW_MS) &&
-           ddx * ddx + ddy * ddy <= MOUSE_DOUBLECLICK_RADIUS_PX * MOUSE_DOUBLECLICK_RADIUS_PX;
-#else
-    (void)x;
-    (void)y;
-    return false;
-#endif
-}
 
 static void mouse_enter_long_press(void)
 {
@@ -1484,9 +1323,6 @@ void BLE_HID_Mouse_Touch_Press(uint16_t x, uint16_t y)
             s_press_start_y = y;
             s_touch_state = MOUSE_TOUCH_ARMED;    /* treat as pressed-in */
             mouse_enter_long_press();
-            s_dbl_tap_hold = true;
-            s_dbl_tap_moved = false;
-            s_dbl_tap_tick = rt_tick_get();
             return;
         }
         /* Different place → honour the pending single click, then restart. */
@@ -1495,7 +1331,6 @@ void BLE_HID_Mouse_Touch_Press(uint16_t x, uint16_t y)
     }
 
     /* Clear any residuals from an abnormal prior interaction. */
-    s_dbl_tap_hold = false;
     long_press_timer_cancel();
     edge_pan_stop();
     if (s_touch_state == MOUSE_TOUCH_LONG_PRESSING)
@@ -1522,14 +1357,6 @@ void BLE_HID_Mouse_Touch_Move(uint16_t x, uint16_t y)
     }
     else if (s_touch_state == MOUSE_TOUCH_LONG_PRESSING)
     {
-        if (s_dbl_tap_hold && !s_dbl_tap_moved)
-        {
-            int dx = (int)x - (int)s_press_start_x;
-            int dy = (int)y - (int)s_press_start_y;
-            if (mouse_sq_dist(dx, dy) >
-                MOUSE_DOUBLECLICK_RADIUS_PX * MOUSE_DOUBLECLICK_RADIUS_PX)
-                s_dbl_tap_moved = true;
-        }
         edge_pan_update(x, y);
     }
 }
@@ -1544,37 +1371,16 @@ bool BLE_HID_Mouse_Touch_Release(uint16_t x, uint16_t y)
 
     if (s_touch_state == MOUSE_TOUCH_LONG_PRESSING)
     {
-        bool dbl = s_dbl_tap_hold && !s_dbl_tap_moved &&
-                   (rt_tick_get() - s_dbl_tap_tick) <
-                       rt_tick_from_millisecond(MOUSE_DOUBLETAP_HOLD_MAX_MS);
-        s_dbl_tap_hold = false;
         mouse_exit_long_press();
-        if (dbl)
-        {
-            LOG_I("HID mouse double-click");
-            BLE_HID_Mouse_LeftClick();
-        }
         return true;    /* caller must skip its own click */
     }
 
     if (s_touch_state == MOUSE_TOUCH_ARMED)
     {
-#ifdef APP_WATCH_LITE_OS
-        /* lite (computer trackpad): click the moment the finger lifts (founder
-           2026-12-05: "快速點擊一下會有延遲"). Two quick taps are two clicks,
-           which the computer reads as a double-click by itself; a 2nd press that
-           stays down and slides drags with the button held (hid_mouse.c). */
-        s_touch_state = MOUSE_TOUCH_IDLE;
-        BLE_HID_Mouse_LeftClick();
-        /* the press point: the release x/y arrives as 0,0 here (device log 2026-12-06). */
-        ble_hid_mouse_note_tap(s_press_start_x, s_press_start_y);
-        return true;
-#else
         /* Short tap — defer the click; a 2nd press inside the window upgrades to long-press. */
         s_touch_state = MOUSE_TOUCH_PENDING_CLICK;
         pending_click_timer_arm();
         return true;    /* caller must NOT fire its own click — we own it now */
-#endif
     }
 
     /* Moved-too-far cancel, or nothing in progress. */
@@ -1589,10 +1395,6 @@ bool BLE_HID_Mouse_Touch_Release(uint16_t x, uint16_t y)
    （左鍵按著）則先放開。 */
 void ble_hid_mouse_cancel_touch(void)
 {
-#ifdef APP_WATCH_LITE_OS
-    s_lite_tap_valid = false;
-#endif
-    s_dbl_tap_hold = false;
     long_press_timer_cancel();
     pending_click_timer_cancel();
     edge_pan_stop();
@@ -1776,40 +1578,6 @@ void BLE_HID_Keyboard_Multitask(bool state)
         HID_KEY_SEND();
         rt_thread_mdelay(50);
         HID_KEY_CLEAR(KEY_ESC);
-        HID_KEY_SEND();
-    }
-}
-
-/* 單鍵按下 / 放開(modifier 0xE0..0xE7 也可),立刻送出。給要「按住」的手勢用
-   (lite OS 拉條切 app = 按住 Alt/Cmd 連點 Tab)。 */
-void BLE_HID_Keyboard_Key(uint8_t usage, bool down)
-{
-    if (down)
-        HID_KEY_SET(usage);
-    else
-        HID_KEY_CLEAR(usage);
-    HID_KEY_SEND();
-}
-
-/* 按住 modifier(0 = 無)+ 點一下 key,再放開 modifier。usage 是 HID Keyboard
-   page 的值(modifier 用 0xE0..0xE7)。會 block ~150 ms,別在 GUI thread 連發。 */
-void BLE_HID_Keyboard_Combo(uint8_t modifier, uint8_t key)
-{
-    if (modifier)
-    {
-        HID_KEY_SET(modifier);
-        HID_KEY_SEND();
-        rt_thread_mdelay(50);
-    }
-    HID_KEY_SET(key);
-    HID_KEY_SEND();
-    rt_thread_mdelay(50);
-    HID_KEY_CLEAR(key);
-    HID_KEY_SEND();
-    if (modifier)
-    {
-        rt_thread_mdelay(50);
-        HID_KEY_CLEAR(modifier);
         HID_KEY_SEND();
     }
 }

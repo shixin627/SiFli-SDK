@@ -71,10 +71,6 @@
 #include "bloc_peripheral.h"
 #include "bloc_weather.h"
 #include "lv_ext_resource_manager.h"
-#ifdef APP_WATCH_LITE_OS
-#include "pc_link.h"
-#include "hid_mouse.h"
-#endif
 
 #define DBG_TAG "app.clock"
 #define DBG_LVL DBG_LOG
@@ -1395,25 +1391,9 @@ static void face_swipe_catcher_cb(lv_event_t *e)
         s_face_swipe_locked = false;
         s_face_swipe_route = 0;
         face_shake_disarm(); /* 上一次按壓的殘留(RELEASED 沒送到等)先清乾淨 */
-#ifdef APP_WATCH_LITE_OS
-        /* 手指一碰錶盤就是電腦觸控板(founder 2026-12-05:不是點一下才出來)。
-           連著電腦時把這次按壓整個交給觸控板:indev reset → 下一輪 LVGL 以同一根
-           手指重新 hit-test,落在剛蓋上來的觸控板 → 手指不放就能直接移游標。
-           這一按在觸控板那邊只移游標、不點(hid_mouse_lite_summon_press)。
-           沒連電腦:浮「未連線」提示,按壓留在這裡(上下滑照樣拉頁)。 */
-        if (pc_touchpad_show())
-        {
-            hid_mouse_lite_summon_press();
-            lv_indev_reset(indev, NULL);
-        }
-#endif
     }
     else if (code == LV_EVENT_LONG_PRESSED)
     {
-#ifdef APP_WATCH_LITE_OS
-        /* lite 沒有滑鼠 app(觸控板取代它),長按+搖晃不 arm。 */
-        return;
-#endif
         /* 按住不動到長按 = 意圖不是滑動 → 開始聽「水平左右搖兩下」。
            已經在滑(route 鎖定)就不 arm。 */
         if (!s_face_swipe_locked && !s_face_shake_armed)
@@ -1430,12 +1410,7 @@ static void face_swipe_catcher_cb(lv_event_t *e)
         /* arm 後用放寬的容許值判「在滑」;一旦真的鎖定 route,照既有邏輯拉清單,
            同時停止聽搖晃(founder:有滑動就不要觸發)。 */
         lv_coord_t slop = s_face_shake_armed ? FACE_SHAKE_SLOP : FACE_SWIPE_SLOP;
-#ifdef APP_WATCH_LITE_OS
-        /* lite OS:沒有左右頁 —— 水平拖不鎖 route。 */
-        if (0)
-#else
         if (!s_face_swipe_locked && LV_ABS(dx) > slop && LV_ABS(dx) > LV_ABS(dy))
-#endif
         {
             /* Clearly-horizontal pull → claim it. ADR-0020:
                rightward = 左頁(合併 session + actions, (0,1) tile);
@@ -1575,10 +1550,6 @@ static void app_clock_main_init(lv_obj_t *scr)
     // Initialize media header
     extern void lv_dial_header_builder(lv_obj_t * parent);
     lv_dial_header_builder(scr);
-#ifdef APP_WATCH_LITE_OS
-    /* 電腦觸控板浮層(隱藏;碰錶盤才浮現)。 */
-    pc_touchpad_attach(p_app_clock_main->clock_container);
-#endif
 
 #ifdef BSP_USING_UI_HANDLER
     lvgl_msg_handler.handle_watchface = handle_watchface_changed_cb;
@@ -1785,9 +1756,6 @@ rt_int32_t clock_on_pause(void)
     }
     s_face_swipe_catcher = NULL;
     face_shake_disarm(); /* catcher 沒了就收不到 RELEASED,別讓搖晃偵測留在 on */
-#ifdef APP_WATCH_LITE_OS
-    pc_touchpad_hide(); /* 開別的 app = 觸控板收起(下次碰錶盤再叫) */
-#endif
     dial_media_header_deinit();
     rt_list_for_each(pos, (&p_app_clock_main->list))
     {
@@ -1813,9 +1781,6 @@ void clock_on_stop(void)
     }
     s_face_swipe_catcher = NULL;
     face_shake_disarm(); /* 同 clock_on_pause:UI 拆了就沒有 RELEASED 來收尾 */
-#ifdef APP_WATCH_LITE_OS
-    pc_touchpad_detach();
-#endif
     {
         extern void instruction_list_bar_set_visible(bool visible);
         instruction_list_bar_set_visible(false);
@@ -1931,9 +1896,7 @@ lv_obj_t *build_home_view(lv_obj_t *parent)
     top_digital_time_builder(lv_layer_top());
 
     battery_status_indicator_builder(lv_layer_top());
-#ifndef APP_WATCH_LITE_OS /* lite: no wear detection, so no wear dot */
     wear_status_indicator_builder(lv_layer_top());
-#endif
     /* Boot lands on the watch face (HOME) → show the global input bar now; the
        per-page VALUE_CHANGED handler keeps it in sync on later navigation. */
     {

@@ -1,7 +1,3 @@
-#include <rtconfig.h>
-/* Lite watch OS has no app grid (only QR code / Settings, both in the control
-   center), and ai_chat is not built — compile the grid out entirely. */
-#ifndef APP_WATCH_LITE_OS
 /**
  ******************************************************************************
  * @file   lv_app_list_layout.c
@@ -265,4 +261,3 @@ lv_obj_t *lv_app_list_layout_create_embedded(lv_obj_t *parent, lv_coord_t y_top)
     return container;
 }
 
-#endif /* !APP_WATCH_LITE_OS */

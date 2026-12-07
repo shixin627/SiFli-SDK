@@ -278,8 +278,6 @@ bool mouse_air_cursor_owned(void) { return false; }
 /* 拖曳/長按的 BLE HID 觸控輔助 (ble_hid.c, excluded on PC sim) — 2026-07-16/17 dial/
    拖曳輪加的 extern,一直缺 stub;compile 段修通後 link 才曝出來,一併補齊。 */
 void ble_hid_mouse_cancel_touch(void) { }
-bool ble_hid_mouse_take_tap(uint16_t x, uint16_t y) { (void)x; (void)y; return false; }
-void ble_hid_mouse_note_tap(uint16_t x, uint16_t y) { (void)x; (void)y; }
 void ble_hid_mouse_disable_longpress(void) { }
 bool ble_hid_mouse_drag_edge_pan(uint16_t x, uint16_t y) { (void)x; (void)y; return false; }
 void ble_hid_mouse_drag_edge_pan_stop(void) { }
@@ -339,10 +337,6 @@ bool ble_hid_mouse_relay_route(void) { return false; }
 /* communicate_parse_skailink.c — owning TU excluded on PC */ void tv_state_apply_pending(void) { }
 /* communicate_parse_skailink.c — owning TU excluded on PC */ void voice_ai_result_apply_pending(void) { }
 /* communicate_parse_skailink.c — owning TU excluded on PC */ void phone_tabs_apply_pending(void) { }
-/* ble_pc_link_svc.c (watch only) */ bool ble_pc_link_send(const char *json) { (void)json; return false; }
-/* ble_hid.h */ void BLE_HID_Keyboard_Combo(uint8_t modifier, uint8_t key) { (void)modifier; (void)key; }
-/* ble_hid.h */ void BLE_HID_Keyboard_Key(uint8_t usage, bool down) { (void)usage; (void)down; }
-/* ble_hid.h */ void BLE_HID_Mouse_Move(int8_t dx, int8_t dy) { (void)dx; (void)dy; }
 
 /* Radio/DFU adapter: notification parsing itself runs unchanged on PC. */
 void mark_ota_started(void) { }
