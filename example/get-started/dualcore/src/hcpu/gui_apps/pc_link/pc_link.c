@@ -134,6 +134,16 @@ bool pc_link_select_hid_target(void)
     return true;
 }
 
+void pc_link_request_pointer_link(void)
+{
+#ifndef BSP_USING_PC_SIMULATOR
+    extern void ble_app_link_request_pointer_params(uint8_t conn_idx);
+    uint8_t idx = pc_link_conn_idx();
+    if (idx != 0xFF)
+        ble_app_link_request_pointer_params(idx);
+#endif
+}
+
 /* Pairing state, GUI thread only. Pairing advertising backs off on its own
    (fast 10 s, then medium), but the UI toggle should not pretend to pair
    forever: PC_PAIR_TIMEOUT_MS after a start it is stopped for real. A computer

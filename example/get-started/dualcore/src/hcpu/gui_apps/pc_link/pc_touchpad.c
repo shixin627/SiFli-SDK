@@ -189,6 +189,9 @@ static void mouse_enter(void)
     /* Never the phone-relayed device registry: the trackpad drives the computer
        over BLE HID (lv_top_panel's activate points HID at it). */
     hid_mouse_clear_active_device();
+    /* Before the mouse layer comes up: the computer link's interval is whatever the
+       computer picked (often 30-50 ms) unless the watch asks — the occasional lag. */
+    pc_link_request_pointer_link();
     clock_main_mouse_mode_enter();
     pc_link_select_hid_target();
     s_mouse_on = true;

@@ -628,6 +628,43 @@ bool ble_app_phone_addr_known(void)
     return s_phone_addr_known;
 }
 
+/* 每條連線目前的 connection interval(1.25 ms 單位;連上/更新時記)與「已替它要過指標用參數」。
+   skaiwatch_ble_set_performance() 只調手機那條(watch_conn_id),電腦的 HID 連線原本從來沒人
+   要過參數 —— 停在電腦連線時自己挑的值(常見 30-50 ms),觸控板/飛鼠就是偶爾卡卡的。 */
+static uint16_t s_link_intv[8];
+static volatile uint8_t s_link_ptr_req;
+
+/* 指標用連線參數:15 ms 固定間隔(Apple 准許 min=max=15 ms;Windows 也收),slave latency 4
+   讓沒在動時手錶 radio 最多 75 ms 才醒一次省電,有報告要送時下一個 15 ms 事件就出去。
+   ST 3 s > (4+1) × 15 ms × 2。 */
+#define PTR_LINK_INTV    12 /* 15 ms */
+#define PTR_LINK_LATENCY 4
+#define PTR_LINK_TIMEOUT 300 /* 3 s */
+
+/* 每條連線只要一次:連續兩筆參數請求曾把 LCPU BLE controller 弄掛(見
+   skaiwalk_ble_app_update_conn_param),所以不在每次進觸控板時重發;電腦拒絕就維持原值。
+   已經夠快(≤15 ms)就不動。GUI thread 呼叫。 */
+void ble_app_link_request_pointer_params(uint8_t conn_idx)
+{
+    if (!ble_app_link_is_up(conn_idx))
+        return;
+    uint8_t bit = (uint8_t)(1u << conn_idx);
+    if (s_link_ptr_req & bit)
+        return;
+    s_link_ptr_req |= bit;
+    uint16_t cur = s_link_intv[conn_idx];
+    if (cur != 0 && cur <= PTR_LINK_INTV)
+    {
+        LOG_I("conn %d interval %d.%02d ms: already fast enough", conn_idx, cur * 125 / 100,
+              cur * 125 % 100);
+        return;
+    }
+    LOG_I("conn %d interval %d -> request pointer params (15 ms, latency %d)", conn_idx, cur,
+          PTR_LINK_LATENCY);
+    skaiwalk_ble_app_update_conn_param(conn_idx, PTR_LINK_INTV, PTR_LINK_INTV, PTR_LINK_LATENCY,
+                                       PTR_LINK_TIMEOUT);
+}
+
 #ifdef RT_USING_FINSH
 /* pc_diag(pc_link.c)用:dump 雙連線的辨識狀態。 */
 void ble_app_link_dump(void)
@@ -641,8 +678,9 @@ void ble_app_link_dump(void)
         if (!ble_app_link_is_up(i))
             continue;
         const uint8_t *a = s_link_addr[i];
-        rt_kprintf("  conn %d addr %02x:%02x:%02x:%02x:%02x:%02x is_phone=%d\n", i, a[5],
-                   a[4], a[3], a[2], a[1], a[0], ble_app_link_is_phone(i));
+        rt_kprintf("  conn %d addr %02x:%02x:%02x:%02x:%02x:%02x is_phone=%d intv=%d(x1.25ms)\n",
+                   i, a[5], a[4], a[3], a[2], a[1], a[0], ble_app_link_is_phone(i),
+                   s_link_intv[i]);
     }
 }
 #endif
@@ -698,9 +736,11 @@ void skaiwalk_ble_gap_connected_ind(ble_gap_connect_ind_t *ind)
 void skaiwalk_ble_gap_update_conn_param_ind(
     ble_gap_update_conn_param_ind_t *ind)
 {
-    LOG_I("Updated connection interval: %d (%.2f ms), latency: %d, timeout: %d",
+    LOG_I("conn %d updated interval: %d (%.2f ms), latency: %d, timeout: %d", ind->conn_idx,
           ind->con_interval, ind->con_interval * 1.25f, ind->con_latency,
           ind->sup_to);
+    if (ind->conn_idx < 8)
+        s_link_intv[ind->conn_idx] = ind->con_interval;
     SkaiWatchSys.conn_interval = ind->con_interval;
     SkaiWatchSys.conn_latency = ind->con_latency;
     SkaiWatchSys.conn_superv_tout = ind->sup_to;
@@ -2100,6 +2140,8 @@ int ble_app_event_handler(uint16_t event_id, uint8_t *data, uint16_t len,
         {
             s_link_mask |= (uint8_t)(1u << ind->conn_idx);
             rt_memcpy(s_link_addr[ind->conn_idx], ind->peer_addr.addr, 6);
+            s_link_intv[ind->conn_idx] = ind->con_interval;
+            s_link_ptr_req &= (uint8_t)~(1u << ind->conn_idx);
         }
         env->conn_idx = ind->conn_idx;
         env->conn_para.conn_interval = ind->con_interval;

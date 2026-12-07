@@ -1072,11 +1072,66 @@ void ble_hid_assume_subscribed(uint8_t conn_idx)
  * ****************************************************/
 
 #ifdef HID_MOUSE
+/* Pointer motion that did not fit in the controller's TX queue, merged into the
+   next move report. Bounded so a stalled link never lands one huge jump when it
+   recovers. Touched by the GUI thread (trackpad) and the IMU thread (air mouse). */
+#define MOUSE_MOVE_PENDING_MAX 256
+static int s_move_pend_x, s_move_pend_y;
+
+static void move_pending_add(int *pend, int v)
+{
+    v += *pend;
+    if (v > MOUSE_MOVE_PENDING_MAX)
+        v = MOUSE_MOVE_PENDING_MAX;
+    else if (v < -MOUSE_MOVE_PENDING_MAX)
+        v = -MOUSE_MOVE_PENDING_MAX;
+    *pend = v;
+}
+
+static int8_t move_pending_take(int *pend)
+{
+    int v = *pend;
+    if (v > 127)
+        v = 127;
+    else if (v < -127)
+        v = -127;
+    *pend -= v;
+    return (int8_t)v;
+}
+
 void BLE_HID_Mouse_Move(int8_t dx, int8_t dy)
 {
     if (ble_hid_mouse_relay_route()) { commu_send_mouse_move(dx, dy); return; }
-    hid_mouse_state_set(hid_mouse_state.buttons, dx, dy, 0, 0);
-    mouse_report_send((uint8_t *)&hid_mouse_state, sizeof(hid_mouse_state));
+    if (!g_hid_data || !g_hid_data->is_mouse_config_on)
+        return;
+
+    rt_enter_critical();
+    move_pending_add(&s_move_pend_x, dx);
+    move_pending_add(&s_move_pend_y, dy);
+    struct mouse_state r = hid_mouse_state; /* current buttons (drag keeps left held) */
+    r.x = move_pending_take(&s_move_pend_x);
+    r.y = move_pending_take(&s_move_pend_y);
+    r.wheel = 0;
+    r.pan = 0;
+    rt_exit_critical();
+    if (r.x == 0 && r.y == 0)
+        return;
+
+    sibles_value_t value;
+    value.hdl = g_hid_data->srv_handle;
+    value.idx = HIDS_MOUSE_IDX_REPORT_VAL;
+    value.len = sizeof(r);
+    value.value = (uint8_t *)&r;
+    if (sibles_write_value(g_conn_idx, &value) == (int)sizeof(r))
+        return;
+    /* TX queue full: keep the motion for the next report. The old path
+       (mouse_report_send) slept 50 ms per retry on the caller — the GUI or IMU
+       thread — so the cursor froze, then got the stale motion in a burst. Moves
+       arrive every ~10-30 ms, so the next one carries this along. */
+    rt_enter_critical();
+    move_pending_add(&s_move_pend_x, r.x);
+    move_pending_add(&s_move_pend_y, r.y);
+    rt_exit_critical();
 }
 
 void BLE_HID_Mouse_Wheel_Scroll(int8_t delta)

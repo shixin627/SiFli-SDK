@@ -13685,7 +13685,15 @@ void hid_mouse_enter_mode(void)
        (The 2026-07-02 "entry request crashes the LCPU" episodes were NOT
        this call — root cause was a use-after-free in the then-uncommitted
        watchface swipe-catcher WIP that rode along in the same builds.) */
-    skaiwatch_ble_set_performance(BLE_PERF_FAST);
+#ifdef APP_WATCH_LITE_OS
+    /* lite: the touchpad drives the computer link directly (pc_touchpad asks that
+       link for 15 ms itself). Pinning the PHONE link at FAST (15-35 ms, latency 0,
+       2M) on top only makes the two links fight for radio slots — the computer's
+       connection events get skipped and the cursor stutters. The phone stays at
+       the screen-on idle tier. */
+    if (!pc_link_connected())
+#endif
+        skaiwatch_ble_set_performance(BLE_PERF_FAST);
     app_control_set_mouse_mode(true);
 
     extern void set_status_bar_area_up_state(bool state);
