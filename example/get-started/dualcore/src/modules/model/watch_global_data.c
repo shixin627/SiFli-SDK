@@ -40,6 +40,7 @@
  * OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <string.h>
 #include "board.h"
 #include "watch_global_data.h"
 #include "communicate_protocol.h"
@@ -412,6 +413,75 @@ static void write_ai_providers(share_prefs_t *pref)
   share_prefs_set_int(pref, "ai_prov", (int32_t)s_ai_providers);
 }
 
+/* 觸控板/飛鼠/滾輪手感(SKAI_LINK KEY_INPUT_PREFS 0x35):手機 app 的 slider 推下來,手錶存
+   prefs 撐過斷線/重開機。百分比 100 = 原本寫死的手感,所以沒設過的錶行為不變。 */
+static watch_input_prefs_t s_input_prefs = {
+    WATCH_INPUT_PCT_DEFAULT, WATCH_INPUT_PCT_DEFAULT, WATCH_INPUT_PCT_DEFAULT,
+    WATCH_INPUT_IDLE_S_DEFAULT};
+
+static uint8_t input_pct_clamp(int v)
+{
+  if (v < WATCH_INPUT_PCT_MIN)
+    return WATCH_INPUT_PCT_MIN;
+  if (v > WATCH_INPUT_PCT_MAX)
+    return WATCH_INPUT_PCT_MAX;
+  return (uint8_t)v;
+}
+
+static uint8_t input_idle_clamp(int v)
+{
+  if (v < WATCH_INPUT_IDLE_S_MIN)
+    return WATCH_INPUT_IDLE_S_MIN;
+  if (v > WATCH_INPUT_IDLE_S_MAX)
+    return WATCH_INPUT_IDLE_S_MAX;
+  return (uint8_t)v;
+}
+
+const watch_input_prefs_t *watch_input_prefs_get(void) { return &s_input_prefs; }
+
+void watch_input_prefs_set(const watch_input_prefs_t *p)
+{
+  watch_input_prefs_t v = {input_pct_clamp(p->air_pct), input_pct_clamp(p->pad_pct),
+                           input_pct_clamp(p->scroll_pct), input_idle_clamp(p->idle_s)};
+  if (memcmp(&v, &s_input_prefs, sizeof(v)) == 0)
+  {
+    return;
+  }
+  s_input_prefs = v; /* byte fields: readers on other threads never see a torn value */
+  store_watch_prefs_async(WATCH_PREFS_KEY_INPUT_PREFS);
+}
+
+int watch_input_scale(int v, int pct, int *rem)
+{
+  int t = v * pct + *rem;
+  int q = t / 100; /* truncates toward zero; the remainder keeps the sign */
+  *rem = t - q * 100;
+  return q;
+}
+
+static void read_input_prefs(share_prefs_t *pref)
+{
+  int32_t packed = share_prefs_get_int(pref, "inp_prefs", 0);
+  if (packed > 0)
+  {
+    s_input_prefs.air_pct = input_pct_clamp(packed & 0xFF);
+    s_input_prefs.pad_pct = input_pct_clamp((packed >> 8) & 0xFF);
+    s_input_prefs.scroll_pct = input_pct_clamp((packed >> 16) & 0xFF);
+    s_input_prefs.idle_s = input_idle_clamp((packed >> 24) & 0x7F);
+  }
+  LOG_D("Loaded input prefs: air=%d pad=%d scroll=%d idle=%ds", s_input_prefs.air_pct,
+        s_input_prefs.pad_pct, s_input_prefs.scroll_pct, s_input_prefs.idle_s);
+}
+
+static void write_input_prefs(share_prefs_t *pref)
+{
+  int32_t packed = (int32_t)s_input_prefs.air_pct | ((int32_t)s_input_prefs.pad_pct << 8) |
+                   ((int32_t)s_input_prefs.scroll_pct << 16) |
+                   ((int32_t)s_input_prefs.idle_s << 24);
+  LOG_D("prefs write inp_prefs=0x%08x", (unsigned)packed);
+  share_prefs_set_int(pref, "inp_prefs", packed);
+}
+
 static void read_pedo_data(share_prefs_t *pref)
 {
   share_prefs_get_block(pref, "pedo_data", (void *)&SkaiWatchSys.gPedoData, sizeof(T_PEDO_DATA));
@@ -733,6 +803,7 @@ void watch_config_struct_flash_read(void)
   WatchPrefs.read_dismissed_notifications(pref);
   WatchPrefs.read_battery_soc(pref);
   read_ai_providers(pref);
+  read_input_prefs(pref);
   close_watch_prefs(pref);
 
   /* Restore HW alarms in alarm_manager_service from the freshly-loaded
@@ -859,6 +930,9 @@ void store_watch_prefs(watch_prefs_key key)
     break;
   case WATCH_PREFS_KEY_AI_PROVIDERS:
     write_ai_providers(pref);
+    break;
+  case WATCH_PREFS_KEY_INPUT_PREFS:
+    write_input_prefs(pref);
     break;
   default:
     break;

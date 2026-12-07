@@ -3608,6 +3608,25 @@ static void handle_pressed_event(lv_indev_t *indev)
  * @param indev Input device
  * @param current_point Current touch point
  */
+/* 觸控板游標靈敏度(手機 slider,watch_input_prefs_get()->pad_pct)。base_pct = 該路徑原本寫死
+   的倍率(一般滑動 150 = 舊的 ×1.5,拖曳 100 = 1:1),兩者比例不變、一起跟著 slider 走。
+   小數餘數跨幀帶著(GUI thread 獨用),低靈敏度慢慢滑也會動(殘值 <1 px,跨次觸碰無感)。 */
+static int s_pad_rem_x, s_pad_rem_y;
+
+static void pad_cursor_move(int dx, int dy, int base_pct)
+{
+    int pct = base_pct * watch_input_prefs_get()->pad_pct / 100;
+    int ox = watch_input_scale(dx, pct, &s_pad_rem_x);
+    int oy = watch_input_scale(dy, pct, &s_pad_rem_y);
+    if (ox > 127) ox = 127; else if (ox < -127) ox = -127;
+    if (oy > 127) oy = 127; else if (oy < -127) oy = -127;
+    if ((ox || oy) && control_provider.ble_hid_mouse_move)
+        control_provider.ble_hid_mouse_move((int8_t)ox, (int8_t)oy);
+}
+
+/* 滾輪環速度(watch_input_prefs_get()->scroll_pct)。基準 = 每節點 LEFT_SCROLL_STEP_MULTIPLIER 格。 */
+static int s_scroll_rem;
+
 static void handle_pressing_event(lv_indev_t *indev,
                                   const lv_point_t *current_point)
 {
@@ -3696,7 +3715,10 @@ static void handle_pressing_event(lv_indev_t *indev,
                 skaibar_scroll_step(steps);
                 return;
             }
-            int scaled = steps * LEFT_SCROLL_STEP_MULTIPLIER;
+            int scaled = watch_input_scale(steps * LEFT_SCROLL_STEP_MULTIPLIER,
+                                           watch_input_prefs_get()->scroll_pct, &s_scroll_rem);
+            if (scaled == 0)
+                return; /* 低速:累積到滿一格才送 */
             if (scaled > 127)
                 scaled = 127;
             else if (scaled < -127)
@@ -3847,7 +3869,7 @@ static void handle_pressing_event(lv_indev_t *indev,
                 if (LV_MAX(LV_ABS(delta_x), LV_ABS(delta_y)) <= TOUCH_JUMP_REJECT_PX &&
                     !mouse_air_cursor_owned())
                 {
-                    control_provider.ble_hid_mouse_move(delta_x * 1.5, delta_y * 1.5);
+                    pad_cursor_move(delta_x, delta_y, 150);
                 }
                 last_point.x = current_point->x;
                 last_point.y = current_point->y;
@@ -4337,8 +4359,8 @@ static void plain_event_cb(lv_event_t *e)
             int dx = pp.x - s_pose_last.x;
             int dy = pp.y - s_pose_last.y;
             if (LV_MAX(LV_ABS(dx), LV_ABS(dy)) <= TOUCH_JUMP_REJECT_PX && (dx || dy) &&
-                !mouse_air_cursor_owned() && control_provider.ble_hid_mouse_move)
-                control_provider.ble_hid_mouse_move((int8_t)(dx * 1.5), (int8_t)(dy * 1.5));
+                !mouse_air_cursor_owned())
+                pad_cursor_move(dx, dy, 150);
             s_pose_last = pp;
             break;
         }
@@ -4362,10 +4384,8 @@ static void plain_event_cb(lv_event_t *e)
                 /* 觸控板:手指相對移動送游標(同觸控板 1.5x)。飛鼠 owned 時讓出(互鎖)。 */
                 int dx = pp.x - s_pose_last.x;
                 int dy = pp.y - s_pose_last.y;
-                if ((dx || dy) && !mouse_air_cursor_owned() &&
-                    control_provider.ble_hid_mouse_move)
-                    control_provider.ble_hid_mouse_move((int8_t)(dx * 1.5),
-                                                        (int8_t)(dy * 1.5));
+                if ((dx || dy) && !mouse_air_cursor_owned())
+                    pad_cursor_move(dx, dy, 150);
                 s_pose_last = pp;
             }
             break;
@@ -4396,13 +4416,8 @@ static void plain_event_cb(lv_event_t *e)
                 int mdy = now_point.y - s_dial_drag_last.y;
                 /* 觸控座標跳變濾波(同觸控板):拖曳也用觸控座標,單軸爆步=誤報,丟這幀不送。
                    基準 s_dial_drag_last 照更新(下方 if 外)。 */
-                if (LV_MAX(LV_ABS(mdx), LV_ABS(mdy)) <= TOUCH_JUMP_REJECT_PX)
-                {
-                    if (mdx > 127) mdx = 127; else if (mdx < -127) mdx = -127;
-                    if (mdy > 127) mdy = 127; else if (mdy < -127) mdy = -127;
-                    if ((mdx || mdy) && control_provider.ble_hid_mouse_move)
-                        control_provider.ble_hid_mouse_move((int8_t)mdx, (int8_t)mdy);
-                }
+                if (LV_MAX(LV_ABS(mdx), LV_ABS(mdy)) <= TOUCH_JUMP_REJECT_PX && (mdx || mdy))
+                    pad_cursor_move(mdx, mdy, 100);
             }
             s_dial_drag_last = now_point;
             break;

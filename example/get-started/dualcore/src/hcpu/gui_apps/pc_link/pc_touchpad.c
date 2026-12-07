@@ -5,8 +5,9 @@
  * With a computer connected, a finger down on the bare face enters the regular mouse
  * mode (hid_mouse: trackpad + scroll-wheel ring + bottom-bar multitask), the same
  * layer the full OS opens from its bottom park tile, with BLE HID pointed straight
- * at the computer. It drops back to the face after PC_TOUCHPAD_IDLE_MS without a
- * touch, on a pull-down from the top edge, or when the computer goes away.
+ * at the computer. It drops back to the face after the idle time set on the phone
+ * (watch_input_prefs_t.idle_s, default 2 s) without a touch, on a pull-down from
+ * the top edge, or when the computer goes away.
  *
  * Without a computer the touch shows "not connected" over the frosted dial with a
  * "Pair Computer" pill right there (the trackpad would otherwise drive the phone):
@@ -24,12 +25,12 @@
 #include "ui_helper.h"
 #include "ui_img_helper.h"
 #include "lv_ext_resource_manager.h"
+#include "watch_global_data.h"
 
 #define DBG_TAG "pc_touchpad"
 #define DBG_LVL DBG_LOG
 #include <rtdbg.h>
 
-#define PC_TOUCHPAD_IDLE_MS 2000  /* founder 2026-12-06: 2 s without touch (was 15 s) */
 #define PC_HINT_IDLE_MS 5000      /* "not connected" overlay, pill never tapped */
 #define PC_HINT_FADE_MS 220
 #define PC_TIMER_PERIOD_MS 500
@@ -243,7 +244,7 @@ static void timer_cb(lv_timer_t *t)
     if (s_mouse_on)
     {
         if (!lv_top_panel_mouse_mode() || !pc_link_connected() ||
-            lv_disp_get_inactive_time(NULL) >= PC_TOUCHPAD_IDLE_MS)
+            lv_disp_get_inactive_time(NULL) >= (uint32_t)watch_input_prefs_get()->idle_s * 1000u)
         {
             mouse_exit();
         }

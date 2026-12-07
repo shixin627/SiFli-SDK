@@ -1795,6 +1795,20 @@ static euler_angle_t motion_tracking_algorithm(Quaternion *quaternion,
 extern bool is_skai_touch_enabled(void);
 extern void set_air_mouse_moving_state(bool state);
 extern int get_gravity_position(void); /* 定義在本檔後方,側立 gate 前置宣告 */
+
+/* 飛鼠游標靈敏度(手機 slider,watch_input_prefs_get()->air_pct)只套在「送出游標」這一步:
+   delta_movement 本身還餵圓盤、移動鎖門檻、手腕活動判定,那些門檻都以原單位調過,不能跟著縮放。
+   每軸各留小數餘數,低靈敏度慢慢擺也不會被截成 0。 */
+static int8_t air_cursor_scale(int v, int *rem)
+{
+    int q = watch_input_scale(v, watch_input_prefs_get()->air_pct, rem);
+    if (q > 127)
+        q = 127;
+    else if (q < -127)
+        q = -127;
+    return (int8_t)q;
+}
+
 static void report_air_mouse_data(air_plane_delta_movement_t *movement,
                                   rt_uint32_t ts)
 {
@@ -1819,7 +1833,11 @@ static void report_air_mouse_data(air_plane_delta_movement_t *movement,
     /* 取負校正：這組 air-mouse delta 跟 dial 圓盤同源，dial 累積時已取負把方向校正對
        （手腕上下左右對應正確）；頂部飛鼠若送原始 delta 就會跟 dial 相反（founder
        2026-07-16 真機驗出），這裡一併反向。 */
-    control_provider.ble_hid_mouse_move((int8_t)(-movement->x), (int8_t)(-movement->y));
+    static int s_air_rem_x, s_air_rem_y;
+    int8_t ox = air_cursor_scale(-movement->x, &s_air_rem_x);
+    int8_t oy = air_cursor_scale(-movement->y, &s_air_rem_y);
+    if (ox || oy)
+        control_provider.ble_hid_mouse_move(ox, oy);
     movement->last_report_ts = ts;
     movement->x = 0;
     movement->y = 0;
@@ -2634,10 +2652,11 @@ static void air_mouse_process(rt_uint32_t ts, Quaternion *quaternion,
         {
             if (get_gravity_position() != GRAVITY_POSITION_FACE_SIDE)
             {
-                int dx = s_gc_acc_x, dy = s_gc_acc_y;
-                if (dx > 127) dx = 127; else if (dx < -127) dx = -127;
-                if (dy > 127) dy = 127; else if (dy < -127) dy = -127;
-                control_provider.ble_hid_mouse_move((int8_t)dx, (int8_t)dy);
+                static int s_gc_rem_x, s_gc_rem_y;
+                int8_t dx = air_cursor_scale(s_gc_acc_x, &s_gc_rem_x);
+                int8_t dy = air_cursor_scale(s_gc_acc_y, &s_gc_rem_y);
+                if (dx || dy)
+                    control_provider.ble_hid_mouse_move(dx, dy);
                 delta_movement.last_report_ts = ts;
             }
             s_gc_acc_x = 0;
