@@ -13,6 +13,11 @@ name: Watch Sim Build
 #
 # Success is gated on the log, not the exit code: _pc_build.cmd always exits
 # 0 (its trailing `type` of the log clobbers ERRORLEVEL).
+#
+# After the build, if the tree has project/hcpu/_sim_regress.cmd, it boots the
+# sim from build_pc_hcpu/_regress (scratch dir, empty prefdb), replays
+# _sim_regress_<flavor>.txt and fails on a crash / assert / unknown command /
+# wrong registered-app list. Trees without it (older branches) skip the step.
 
 on:
   schedule:
@@ -56,10 +61,22 @@ jobs:
             exit 1
           }
 
+      - name: Sim regression
+        working-directory: ${{ env.WATCH_REPO }}\example\get-started\dualcore\project\hcpu
+        run: |
+          if (-not (Test-Path _sim_regress.cmd)) {
+            "- regression: skipped (no _sim_regress.cmd in this tree)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            exit 0
+          }
+          cmd /c "$env:WATCH_REPO\example\get-started\dualcore\project\hcpu\_sim_regress.cmd" -nobuild
+          exit $LASTEXITCODE
+
       - name: Upload build log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pc-sim-build-log
           if-no-files-found: warn
-          path: ${{ env.WATCH_REPO }}\example\get-started\dualcore\project\hcpu\_pc_build.log
+          path: |
+            ${{ env.WATCH_REPO }}\example\get-started\dualcore\project\hcpu\_pc_build.log
+            ${{ env.WATCH_REPO }}\example\get-started\dualcore\project\hcpu\build_pc_hcpu\_regress\pc_console.log

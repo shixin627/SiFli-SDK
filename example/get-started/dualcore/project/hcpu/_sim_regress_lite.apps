@@ -1,0 +1,10 @@
+# Apps lite OS registers (list_apps on the PC sim), one per line.
+# A lite trim that adds or drops an app must update this list in the same commit.
+Main
+interact
+message
+proto_pager
+qrcode
+setting
+speech
+test
