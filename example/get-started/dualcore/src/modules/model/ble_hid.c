@@ -1099,11 +1099,22 @@ static int8_t move_pending_take(int *pend)
     return (int8_t)v;
 }
 
+/* Move-path counters for the touchpad latency bench (tp_bench.c): how many moves
+   came in, how many went out as a report, how many hit a full TX queue. */
+static volatile uint32_t s_mv_calls, s_mv_sent, s_mv_full;
+void ble_hid_mouse_move_stats(uint32_t *calls, uint32_t *sent, uint32_t *full)
+{
+    *calls = s_mv_calls;
+    *sent = s_mv_sent;
+    *full = s_mv_full;
+}
+
 void BLE_HID_Mouse_Move(int8_t dx, int8_t dy)
 {
     if (ble_hid_mouse_relay_route()) { commu_send_mouse_move(dx, dy); return; }
     if (!g_hid_data || !g_hid_data->is_mouse_config_on)
         return;
+    s_mv_calls++;
 
     rt_enter_critical();
     move_pending_add(&s_move_pend_x, dx);
@@ -1123,7 +1134,11 @@ void BLE_HID_Mouse_Move(int8_t dx, int8_t dy)
     value.len = sizeof(r);
     value.value = (uint8_t *)&r;
     if (sibles_write_value(g_conn_idx, &value) == (int)sizeof(r))
+    {
+        s_mv_sent++;
         return;
+    }
+    s_mv_full++;
     /* TX queue full: keep the motion for the next report. The old path
        (mouse_report_send) slept 50 ms per retry on the caller — the GUI or IMU
        thread — so the cursor froze, then got the stale motion in a burst. Moves

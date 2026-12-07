@@ -644,6 +644,12 @@ static volatile uint8_t s_link_ptr_req;
 /* 每條連線只要一次:連續兩筆參數請求曾把 LCPU BLE controller 弄掛(見
    skaiwalk_ble_app_update_conn_param),所以不在每次進觸控板時重發;電腦拒絕就維持原值。
    已經夠快(≤15 ms)就不動。GUI thread 呼叫。 */
+/* Current connection interval of a link, in 1.25 ms units (0 = unknown). */
+uint16_t ble_app_link_interval(uint8_t conn_idx)
+{
+    return conn_idx < 8 ? s_link_intv[conn_idx] : 0;
+}
+
 void ble_app_link_request_pointer_params(uint8_t conn_idx)
 {
     if (!ble_app_link_is_up(conn_idx))

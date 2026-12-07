@@ -127,6 +127,15 @@ void pc_link_pointer_pressed(void);
 /** The computer's multitask view closed itself (a click picked a window). */
 bool pc_link_multitask_dismissed(void);
 
+/* Touchpad -> computer cursor latency bench (tp_bench.c). 1 = the watch drives a
+   synthetic finger once a computer is connected; only for a bench build. */
+#ifndef TP_LATENCY_BENCH
+#define TP_LATENCY_BENCH 0
+#endif
+#if TP_LATENCY_BENCH
+void tp_bench_install(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

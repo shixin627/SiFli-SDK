@@ -1931,6 +1931,9 @@ lv_obj_t *build_home_view(lv_obj_t *parent)
 #endif
     app_clock_device_change_bar_init(lv_layer_top());
     top_digital_time_builder(lv_layer_top());
+#if defined(APP_WATCH_LITE_OS) && TP_LATENCY_BENCH
+    tp_bench_install();
+#endif
 
     battery_status_indicator_builder(lv_layer_top());
 #ifndef APP_WATCH_LITE_OS /* lite: no wear detection, so no wear dot */
