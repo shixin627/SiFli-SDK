@@ -135,7 +135,9 @@ static void ble_log_sw_event_callback(lv_event_t *e);
 static void file_log_sw_event_callback(lv_event_t *e);
 static void accel_sub_unsub_sw_event_callback(lv_event_t *e);
 static void hr_sub_unsub_sw_event_callback(lv_event_t *e);
+#ifdef APP_ID_GESTURE /* app_gesture.c;lite OS 沒有手勢 app */
 extern void imu_raw_data_collection_sw_event_callback(lv_event_t *e);
+#endif
 static void ppg_data_collection_sw_event_callback(lv_event_t *e);
 static void tap_and_hold_sw_event_callback(lv_event_t *e);
 static void motor_switch_event_callback(lv_event_t *e);
@@ -144,7 +146,9 @@ static void EPIC_switch_event_callback(lv_event_t *e);
 static void fs_test_callback(lv_event_t *e);
 static void fs_clean_callback(lv_event_t *e);
 static void fs_update_info_cb(lv_timer_t *timer);
+#ifdef APP_ID_GESTURE
 extern void imu_lock_sw_event_callback(lv_event_t *e);
+#endif
 
 // indicates whether data collection from an Inertial Measurement Unit (IMU) is active or enabled.
 // indicates whether raw data collection from the IMU is active or enabled.
@@ -459,7 +463,8 @@ static void lv_create_dev_screen(void)
     lv_obj_set_flex_align(imu_container, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
     lv_obj_align_to(imu_container, imu_section_title, LV_ALIGN_OUT_BOTTOM_MID, 0, 10);
 
-    /* Row 2: IMU RAW data collection + lock IMU */
+#ifdef APP_ID_GESTURE
+    /* Row 2: IMU RAW data collection + lock IMU (gesture app's switches) */
     lv_obj_t *imu_row2 = lv_obj_create(imu_container);
     lv_obj_set_size(imu_row2, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(imu_row2, LV_FLEX_FLOW_ROW);
@@ -494,6 +499,7 @@ static void lv_create_dev_screen(void)
     lv_obj_add_state(lock_imu_sw_else, false ? LV_STATE_CHECKED : 0);
     lv_obj_set_size(lock_imu_sw_else, 80, 40);
     lv_obj_add_event_cb(lock_imu_sw_else, imu_lock_sw_event_callback, LV_EVENT_CLICKED, NULL);
+#endif
 
     /* [PPG] Create PPG subscription/unsubscription label and switch */
     lv_obj_t *hr_sub_unsub_container = lv_obj_create(cont);

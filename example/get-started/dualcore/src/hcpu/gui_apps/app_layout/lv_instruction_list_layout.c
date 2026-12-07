@@ -7039,7 +7039,9 @@ static uint32_t lc_accent_of(const list_item_t *it, uint8_t ai)
 #ifdef APP_ID_SETTING
         {APP_ID_SETTING, 0x56606E},
 #endif
+#ifdef APP_ID_BATTERY
         {APP_ID_BATTERY, 0x3B6B8F},
+#endif
     };
     if (it->open_app[0] != '\0')
         for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++)
@@ -7179,7 +7181,10 @@ static bool lc_live_sub(const list_item_t *it, uint8_t ai, char *buf, size_t n)
         return true;
     }
 #endif
-    if (has_app && (strcmp(app, APP_ID_BATTERY) == 0
+    if (has_app && (false
+#ifdef APP_ID_BATTERY
+                    || strcmp(app, APP_ID_BATTERY) == 0
+#endif
 #ifdef APP_ID_SETTING
                     || strcmp(app, APP_ID_SETTING) == 0
 #endif

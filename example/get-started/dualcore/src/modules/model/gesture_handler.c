@@ -98,11 +98,13 @@ extern bool pause_sleep_cause_of_imu_reson(void);
  */
 static bool gesture_collection_in_progress(void)
 {
+#ifdef APP_ID_GESTURE
   gui_runing_app_t *cur = app_schedule_get_active();
   if (cur != RT_NULL && strcmp(cur->id, APP_ID_GESTURE) == 0)
   {
     return true;
   }
+#endif
   return pause_sleep_cause_of_imu_reson();
 }
 #if ENABLE_VIRTUAL_TOUCH

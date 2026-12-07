@@ -1415,7 +1415,7 @@ static void find_phone_btn_event_cb(lv_event_t *e)
     find_phone_show_confirm();
 }
 
-#if !kReleaseMode
+#if !kReleaseMode && defined(APP_ID_GESTURE)
 static void gesture_test_btn_event_cb(lv_event_t *e)
 {
     gui_app_run(APP_ID_GESTURE);
@@ -1731,7 +1731,7 @@ lv_obj_t *control_center_layout_create(lv_obj_t *parent)
 
     lv_obj_t *qrcode_btn = common_image_button(
         cc_row, &icon_qrcode, 100, 100, qrcode_btn_event_cb);
-#if !kReleaseMode
+#if !kReleaseMode && defined(APP_ID_GESTURE)
     /* dev:四顆 —— QR / 勿擾 / 找手機 / gesture */
     lv_obj_align(qrcode_btn, LV_ALIGN_TOP_LEFT, 32, 0);
 #else
@@ -1755,7 +1755,7 @@ lv_obj_t *control_center_layout_create(lv_obj_t *parent)
     lv_obj_t *find_phone_btn = common_image_button(
         cc_row, FIND_PHONE, 100, 100, find_phone_btn_event_cb);
 
-#if !kReleaseMode
+#if !kReleaseMode && defined(APP_ID_GESTURE)
     lv_obj_align_to(dnd_mode_btn, qrcode_btn, LV_ALIGN_OUT_RIGHT_MID, 4, 0);
     lv_obj_align_to(find_phone_btn, dnd_mode_btn, LV_ALIGN_OUT_RIGHT_MID, 4, 0);
     lv_obj_t *gesture_test_btn = common_image_button(

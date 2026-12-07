@@ -39,7 +39,9 @@ extern "C"
 #define APP_ID_MEDIA "media"
 #endif
 #define APP_ID_INCOMING_CALL "incoming_call"
+#ifndef APP_WATCH_LITE_OS /* lite OS:充電改由錶盤上方 header 顯示,不註冊充電 app */
 #define APP_ID_BATTERY "battery"
+#endif
 #define APP_ID_CAMERA "camera"
 // #define APP_ID_SLEEP "sleep"   /* Sleep UI app removed; sleep data still uploaded via commu_send_sleep_data() */
 // ----- Todo
@@ -52,7 +54,9 @@ extern "C"
     #define APP_ID_SKAIJS "skaijs"
 #endif
 // ----- Dev
+#ifndef APP_WATCH_LITE_OS /* lite OS:沒有手勢辨識執行緒,手勢 app 沒有作用 */
 #define APP_ID_GESTURE "gesture"
+#endif
 #define APP_ID_GAME_DINOSAUR "game_dinosaur"
 #if !kReleaseMode
 #define APP_ID_FILE_BROWSER "file_browser"

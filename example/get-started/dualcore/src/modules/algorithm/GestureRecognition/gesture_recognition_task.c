@@ -55,6 +55,12 @@
 #include "ui_handler.h"
 #include "drv_touch.h"
 #include "gui_app_fwk.h"
+
+#ifdef APP_ID_GESTURE
+    #define gesture_app_active() gui_app_is_actived(APP_ID_GESTURE)
+#else
+    #define gesture_app_active() false /* lite OS:沒有手勢 app */
+#endif
 #include "app_mainmenu.h"
 #include "common_widget.h"
 #include "bf0_hal_fft.h"
@@ -292,7 +298,7 @@ static void gesture_recognition_algorithm(gesture_data_t *gesture)
             // incorrect tap gesture
             if (sample_num == TAP_TARGET_SAMPLE_NUM &&
                 (!SkaiWatchSys.motion_control_lock &&
-                 gui_app_is_actived(APP_ID_GESTURE)))
+                 gesture_app_active()))
             {
                 get_gesture_data(gesture, TAP_TARGET_SAMPLE_NUM, 1);
                 rt_tick_t tick_time_start = rt_tick_get();
@@ -314,7 +320,7 @@ static void gesture_recognition_algorithm(gesture_data_t *gesture)
             // incorrect release gesture
             else if (sample_num == RELEASE_TARGET_SAMPLE_NUM &&
                      (SkaiWatchSys.motion_control_lock &&
-                      gui_app_is_actived(APP_ID_GESTURE)))
+                      gesture_app_active()))
             {
                 get_gesture_data(gesture, sample_num, 1);
                 rt_tick_t tick_time_start = rt_tick_get();
