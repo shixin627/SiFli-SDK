@@ -612,7 +612,9 @@ static void process_lvgl_message(lvgl_msg_t *msg)
 
     /* 錶盤長按 + 水平左右搖兩下(motion thread 判定)→ 在 LVGL thread 開滑鼠 app。 */
     case LVGL_MSG_TYPE_WATCHFACE_SHAKE_OPEN_MOUSE:
+#ifndef APP_WATCH_LITE_OS /* lite: no standalone mouse app */
         gui_app_run(APP_ID_MOUSE);
+#endif
         break;
 
 

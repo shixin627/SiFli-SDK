@@ -100,7 +100,6 @@ static void next_btn_event_cb(lv_event_t *e);
 static void volume_up_btn_event_cb(lv_event_t *e);
 static void volume_down_btn_event_cb(lv_event_t *e);
 static void first_app_btn_event_cb(lv_event_t *e);
-static void second_app_btn_event_cb(lv_event_t *e);
 static void third_app_btn_event_cb(lv_event_t *e);
 static void fourth_app_btn_event_cb(lv_event_t *e);
 
@@ -1155,10 +1154,6 @@ static void first_app_btn_event_cb(lv_event_t *e)
     voice_provider.start_v2t();
 }
 
-static void second_app_btn_event_cb(lv_event_t *e)
-{
-    gui_app_run(APP_ID_MOUSE);
-}
 static void third_app_btn_event_cb(lv_event_t *e)
 {
     gui_app_run(APP_ID_FLASHLIGHT);

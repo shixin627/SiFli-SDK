@@ -2619,10 +2619,12 @@ static void dev_change_device_item_click_cb(lv_event_t *e)
         // 同步 HID 送出目標：沒這行的話 mouse_report_send 會繼續用舊的 g_conn_idx
         ble_hid_set_conn_idx(dev->conn_idx);
         ble_dev_mgr_set_active_device(device_idx);
+#ifndef APP_WATCH_LITE_OS /* lite: selecting a device just retargets HID */
         if (!gui_app_is_actived(APP_ID_MOUSE))
         {
             gui_app_run(APP_ID_MOUSE);
         }
+#endif
         //
         refresh_connected_device_label();
         lv_obj_set_tile_id(app_clock_device_change_bar, 0, 0, true);

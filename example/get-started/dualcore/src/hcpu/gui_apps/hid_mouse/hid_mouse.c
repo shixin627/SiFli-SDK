@@ -14018,6 +14018,7 @@ void watch_system_mouse_pause(void)
  * @param msg Message type
  * @param param Message parameter
  */
+#ifndef APP_WATCH_LITE_OS /* lite: no standalone mouse app (touchpad core above stays) */
 static void msg_handler(gui_app_msg_type_t msg, void *param)
 {
     switch (msg)
@@ -14099,6 +14100,7 @@ static int app_main(intent_t i)
     gui_app_regist_msg_handler(APP_ID_MOUSE, msg_handler);
     return 0;
 }
+#endif /* !APP_WATCH_LITE_OS */
 
 #ifdef BSP_USING_PC_SIMULATOR
 /* ── PC sim 探針:手寫頁輸入框/游標(founder 2026-09-02 連三輪回報「點輸入框游標
@@ -14168,8 +14170,10 @@ MSH_CMD_EXPORT(hw_probe, hw_probe - measure handwriting input bar caret);
 #endif /* BSP_USING_PC_SIMULATOR */
 
 
+#ifndef APP_WATCH_LITE_OS
 BUILTIN_APP_EXPORT(LV_EXT_STR_ID(mouse), LV_EXT_IMG_GET(img_mouse),
                    APP_ID_MOUSE, app_main, 1);
+#endif
 
 #endif /* APP_ID_MOUSE */
 
