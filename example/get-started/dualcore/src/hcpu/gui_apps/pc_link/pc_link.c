@@ -144,6 +144,34 @@ void pc_link_request_pointer_link(void)
 #endif
 }
 
+/* "PC link 15.00ms lat4 max 45.00 upd 2" for the Development page, so a laggy
+   cursor can be checked against the interval the computer is using right then. */
+void pc_link_param_text(char *buf, size_t cap)
+{
+    uint8_t idx = pc_link_conn_idx();
+    if (idx == 0xFF)
+    {
+        rt_snprintf(buf, cap, "PC link: not connected");
+        return;
+    }
+#ifdef BSP_USING_PC_SIMULATOR
+    rt_snprintf(buf, cap, "PC link: sim (conn %d)", idx);
+#else
+    extern bool ble_app_link_param_info(uint8_t conn_idx, uint16_t *intv, uint16_t *lat,
+                                        uint16_t *intv_max, uint8_t *updates);
+    uint16_t iv, lat, mx;
+    uint8_t upd;
+    if (!ble_app_link_param_info(idx, &iv, &lat, &mx, &upd))
+    {
+        rt_snprintf(buf, cap, "PC link: down");
+        return;
+    }
+    /* Units of 1.25 ms -> ms with two decimals. */
+    rt_snprintf(buf, cap, "PC link %d.%02dms lat%d\nmax %d.%02dms upd %d", iv * 125 / 100,
+                iv * 125 % 100, lat, mx * 125 / 100, mx * 125 % 100, upd);
+#endif
+}
+
 /* Pairing state, GUI thread only. Pairing advertising backs off on its own
    (fast 10 s, then medium), but the UI toggle should not pretend to pair
    forever: PC_PAIR_TIMEOUT_MS after a start it is stopped for real. A computer

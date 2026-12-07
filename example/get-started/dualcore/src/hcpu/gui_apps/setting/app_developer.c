@@ -185,6 +185,11 @@ static void fsr_label_refresh_cb(lv_timer_t *timer)
 }
 #endif
 static lv_obj_t *hr_data_label;
+#ifdef APP_WATCH_LITE_OS
+#include "pc_link.h"
+/* Computer link interval, refreshed with the FS info (1 s). */
+static lv_obj_t *pc_link_label = NULL;
+#endif
 static lv_obj_t *battery_voltage_label;
 static lv_obj_t *battery_percentage_label;
 static lv_timer_t *battery_request_timer = NULL;
@@ -380,6 +385,11 @@ static void lv_create_dev_screen(void)
     snprintf(restart_num_text, sizeof(restart_num_text), "Reset Restart Num (%d)", SkaiWatchSys.watch_restart_num);
     reset_restart_num_btn = common_text_button(cont, restart_num_text, NULL, NULL, NULL, reset_restart_num_callback);
     reset_restart_num_label = lv_obj_get_child(reset_restart_num_btn, 0); // 獲取按鈕中的 label
+#ifdef APP_WATCH_LITE_OS
+    pc_link_label = lv_label_create(cont);
+    lv_label_set_text(pc_link_label, "PC link: -");
+    lv_obj_set_style_text_font(pc_link_label, LV_EXT_FONT_GET(get_system_font_size(0)), 0);
+#endif
     /* 數字消失診斷：看到錶盤數字不見後，按這顆把紀錄送到手機 */
     common_text_button(cont, "Dump Digit Diag", NULL, NULL, NULL, digit_diag_callback);
     /* 開啟藍芽log */
@@ -808,6 +818,9 @@ static void on_stop(void)
     }
     fsr_data_label = NULL;
 #endif
+#ifdef APP_WATCH_LITE_OS
+    pc_link_label = NULL;
+#endif
 
     // Stop battery request timer
     if (battery_request_timer)
@@ -941,6 +954,14 @@ static void file_log_sw_event_callback(lv_event_t *e)
 // File System Test Functions
 static void fs_update_info_cb(lv_timer_t *timer)
 {
+#ifdef APP_WATCH_LITE_OS
+    if (pc_link_label)
+    {
+        char pc_buf[64];
+        pc_link_param_text(pc_buf, sizeof(pc_buf));
+        lv_label_set_text(pc_link_label, pc_buf);
+    }
+#endif
     struct statfs fs_stat;
     char info_buf[224];
 

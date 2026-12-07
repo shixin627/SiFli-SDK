@@ -55,6 +55,10 @@ bool pc_link_select_hid_target(void);
 /** GUI thread: ask the computer once per connection for a pointer-grade link
  *  (15 ms interval). No-op when no computer is connected or it was already asked. */
 void pc_link_request_pointer_link(void);
+
+/* One line (two rows) describing the computer link's connection parameters, for
+   the Development page. */
+void pc_link_param_text(char *buf, size_t cap);
 /** Control center "pair computer": fast connectable advertising as a mouse. */
 void pc_link_pair_start(void);
 /** Stop pairing advertising (back to the normal slow advertising). */

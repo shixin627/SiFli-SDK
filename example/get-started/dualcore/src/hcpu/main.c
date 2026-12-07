@@ -632,6 +632,9 @@ bool ble_app_phone_addr_known(void)
    skaiwatch_ble_set_performance() 只調手機那條(watch_conn_id),電腦的 HID 連線原本從來沒人
    要過參數 —— 停在電腦連線時自己挑的值(常見 30-50 ms),觸控板/飛鼠就是偶爾卡卡的。 */
 static uint16_t s_link_intv[8];
+static uint16_t s_link_lat[8];     /* slave latency */
+static uint16_t s_link_intv_max[8]; /* largest interval seen this connection */
+static uint8_t s_link_upd[8];      /* parameter updates this connection (saturates) */
 static volatile uint8_t s_link_ptr_req;
 
 /* 指標用連線參數:15 ms 固定間隔(Apple 准許 min=max=15 ms;Windows 也收),slave latency 4
@@ -648,6 +651,22 @@ static volatile uint8_t s_link_ptr_req;
 uint16_t ble_app_link_interval(uint8_t conn_idx)
 {
     return conn_idx < 8 ? s_link_intv[conn_idx] : 0;
+}
+
+/* Connection parameters of a link for the Development page: current interval and
+   latency, the largest interval seen and how many updates the peer made since it
+   connected (a computer raising the interval later = the occasional cursor lag).
+   false = link down. */
+bool ble_app_link_param_info(uint8_t conn_idx, uint16_t *intv, uint16_t *lat,
+                             uint16_t *intv_max, uint8_t *updates)
+{
+    if (conn_idx >= 8 || !ble_app_link_is_up(conn_idx))
+        return false;
+    *intv = s_link_intv[conn_idx];
+    *lat = s_link_lat[conn_idx];
+    *intv_max = s_link_intv_max[conn_idx];
+    *updates = s_link_upd[conn_idx];
+    return true;
 }
 
 void ble_app_link_request_pointer_params(uint8_t conn_idx)
@@ -2147,6 +2166,9 @@ int ble_app_event_handler(uint16_t event_id, uint8_t *data, uint16_t len,
             s_link_mask |= (uint8_t)(1u << ind->conn_idx);
             rt_memcpy(s_link_addr[ind->conn_idx], ind->peer_addr.addr, 6);
             s_link_intv[ind->conn_idx] = ind->con_interval;
+            s_link_lat[ind->conn_idx] = ind->con_latency;
+            s_link_intv_max[ind->conn_idx] = ind->con_interval;
+            s_link_upd[ind->conn_idx] = 0;
             s_link_ptr_req &= (uint8_t)~(1u << ind->conn_idx);
         }
         env->conn_idx = ind->conn_idx;
@@ -2180,6 +2202,20 @@ int ble_app_event_handler(uint16_t event_id, uint8_t *data, uint16_t len,
         ble_gap_update_conn_param_ind_t *ind =
             (ble_gap_update_conn_param_ind_t *)data;
         env->conn_para.conn_interval = ind->con_interval;
+        if (ind->conn_idx < 8)
+        {
+            /* Was never recorded: s_link_intv kept the connect-time value, so the
+               pointer-params check and the Development page saw a stale interval. */
+            uint8_t i = ind->conn_idx;
+            LOG_W("conn %d params: interval %d -> %d (x1.25 ms), latency %d, to %d", i,
+                  s_link_intv[i], ind->con_interval, ind->con_latency, ind->sup_to);
+            s_link_intv[i] = ind->con_interval;
+            s_link_lat[i] = ind->con_latency;
+            if (ind->con_interval > s_link_intv_max[i])
+                s_link_intv_max[i] = ind->con_interval;
+            if (s_link_upd[i] < 0xFF)
+                s_link_upd[i]++;
+        }
         skaiwalk_ble_gap_update_conn_param_ind(ind);
         break;
     }
