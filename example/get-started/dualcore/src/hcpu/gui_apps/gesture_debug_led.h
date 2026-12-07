@@ -28,9 +28,17 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Master compile guard. Define to 0 in a board config to strip it entirely. */
+#include <rtconfig.h>
+
+/* Master compile guard. Define to 0 in a board config to strip it entirely.
+   Lite OS has no tap/release gesture model, so there is nothing to diagnose:
+   the two dots and their polling lv_timer are compiled out. */
 #ifndef GESTURE_DEBUG_LED_ENABLE
-    #define GESTURE_DEBUG_LED_ENABLE 1
+    #ifdef APP_WATCH_LITE_OS
+        #define GESTURE_DEBUG_LED_ENABLE 0
+    #else
+        #define GESTURE_DEBUG_LED_ENABLE 1
+    #endif
 #endif
 
 #ifdef __cplusplus
