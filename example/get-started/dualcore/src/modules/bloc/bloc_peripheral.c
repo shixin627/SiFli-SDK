@@ -579,10 +579,16 @@ static void peripheral_task_entry(void *parameter)
                 accelerometer_subscribe();
                 // rt_thread_mdelay(60);
                 // 防止正在測量時被打斷
+    #ifndef APP_WATCH_LITE_OS
+                /* lite: no health and wear detect is off, so nothing reads the
+                   PPG between wake and standby - powering it here only lit the
+                   LED (HRV 100 Hz). The factory test subscribes HR, which powers
+                   the sensor on its own (hr_service subscribe handler). */
                 if (SkaiWatchSys.hrs_start_up_mode == 0)
                 {
                     peripheral_provider.hr_set_power(1);
                 }
+    #endif
                 extern void wakeup_chack_music_pause(void);
                 wakeup_chack_music_pause();
                 watch_sys_sync.notify_system_wakeup();
