@@ -196,6 +196,10 @@ static uint8_t  g_tpc_tier = 0;           /* current tier index */
 static rt_tick_t g_tpc_last_change_tick = 0;
 static bool     g_ble_perf_is_fast = false; /* true while FAST or ULTRA — TPC yields */
 static ble_perf_level_t g_ble_perf_level = BLE_PERF_SLOW; /* current applied level, for dedupe */
+/* The level in g_ble_perf_level has not reached the phone's link (a fresh link, or
+   a request skipped because the phone was not identified yet): the next request
+   goes out even at the same level. */
+static volatile bool g_ble_perf_dirty = true;
 static bool     g_phy_2m = false;           /* current link PHY: false=1M true=2M (D) */
 
 static void ble_tpc_reset(void)
@@ -421,6 +425,11 @@ static volatile uint8_t s_custom_rx_conn = 0xFF;
    它寫一次「取消訂閱」不能被當成手機斷線(會清掉媒體卡、connected_to_phone 變 false)。 */
 static volatile uint8_t s_rx_sub_mask = 0;
 
+/* Bytes over the phone's data service (our protocol, both ways) and the voice
+   stream — the traffic that shares the radio with the computer's HID link.
+   Diagnostics only (tp_bench status). */
+static volatile uint32_t s_phone_tx_bytes, s_phone_rx_bytes;
+
 static uint8_t ble_app_set_cbk(uint8_t conn_idx, sibles_set_cbk_t *para)
 {
     switch (para->idx)
@@ -428,6 +437,7 @@ static uint8_t ble_app_set_cbk(uint8_t conn_idx, sibles_set_cbk_t *para)
     case BLE_APP_TX_VALUE:
     {
         s_custom_rx_conn = conn_idx; /* login / bond 隨後就在這條上處理 */
+        s_phone_rx_bytes += para->len;
         L1_receive_data_without_crc_check(para->value, para->len);
         break;
     }
@@ -636,7 +646,8 @@ static uint16_t s_link_intv[8];
 static uint16_t s_link_lat[8];     /* slave latency */
 static uint16_t s_link_intv_max[8]; /* largest interval seen this connection */
 static uint8_t s_link_upd[8];      /* parameter updates this connection (saturates) */
-static volatile uint8_t s_link_ptr_req;
+static rt_tick_t s_link_ptr_tick[8]; /* last pointer-params request */
+static uint8_t s_link_ptr_cnt[8];    /* pointer-params requests this connection */
 
 /* 指標用連線參數:15 ms 固定間隔(Apple 准許 min=max=15 ms;Windows 也收),slave latency 4
    讓沒在動時手錶 radio 最多 75 ms 才醒一次省電,有報告要送時下一個 15 ms 事件就出去。
@@ -645,14 +656,30 @@ static volatile uint8_t s_link_ptr_req;
 #define PTR_LINK_LATENCY 4
 #define PTR_LINK_TIMEOUT 300 /* 3 s */
 
-/* 每條連線只要一次:連續兩筆參數請求曾把 LCPU BLE controller 弄掛(見
-   skaiwalk_ble_app_update_conn_param),所以不在每次進觸控板時重發;電腦拒絕就維持原值。
-   已經夠快(≤15 ms)就不動。電腦連上約 2 s 由 pc_link worker 呼叫(pc_link.c),
-   進觸控板時 GUI thread 也會呼叫(已要過就直接返回)。 */
+/* 已經夠快(≤15 ms)就不動;不夠快就要,但同一條連線兩次請求至少隔 PTR_REQ_GAP_MS、
+   最多 PTR_REQ_MAX 次 —— 電腦之後把 interval 調回去(或拒絕)時會再要,但不會狂發
+   (連續參數請求曾把 LCPU BLE controller 弄掛,見 skaiwalk_ble_app_update_conn_param)。
+   pc_link worker 每秒呼叫(電腦連上滿 2 s 起,pc_link.c),進觸控板時 GUI thread 也呼叫。 */
+#define PTR_REQ_GAP_MS 10000
+#define PTR_REQ_MAX 5
 /* Current connection interval of a link, in 1.25 ms units (0 = unknown). */
 uint16_t ble_app_link_interval(uint8_t conn_idx)
 {
     return conn_idx < 8 ? s_link_intv[conn_idx] : 0;
+}
+
+/* Phone link for diagnostics: conn index (0xFF none), interval / latency
+   (1.25 ms units), the perf level last applied, bytes sent / received. */
+void ble_app_phone_link_info(uint8_t *idx, uint16_t *intv, uint16_t *lat, uint8_t *perf,
+                             uint32_t *tx_bytes, uint32_t *rx_bytes)
+{
+    uint8_t i = phone_device_idx;
+    *idx = i;
+    *intv = i < 8 ? s_link_intv[i] : 0;
+    *lat = i < 8 ? s_link_lat[i] : 0;
+    *perf = (uint8_t)g_ble_perf_level;
+    *tx_bytes = s_phone_tx_bytes;
+    *rx_bytes = s_phone_rx_bytes;
 }
 
 /* Connection parameters of a link for the Development page: current interval and
@@ -675,23 +702,26 @@ void ble_app_link_request_pointer_params(uint8_t conn_idx)
 {
     if (!ble_app_link_is_up(conn_idx))
         return;
-    uint8_t bit = (uint8_t)(1u << conn_idx);
-    /* Test-and-set: the GUI thread and the pc_link worker both call this. */
-    rt_base_t level = rt_hw_interrupt_disable();
-    bool done = (s_link_ptr_req & bit) != 0;
-    s_link_ptr_req |= bit;
-    rt_hw_interrupt_enable(level);
-    if (done)
-        return;
     uint16_t cur = s_link_intv[conn_idx];
     if (cur != 0 && cur <= PTR_LINK_INTV)
+        return; /* already fast enough */
+    /* Check-and-claim under a lock: the GUI thread and the pc_link worker both call. */
+    rt_tick_t now = rt_tick_get();
+    rt_base_t level = rt_hw_interrupt_disable();
+    uint8_t cnt = s_link_ptr_cnt[conn_idx];
+    bool skip = cnt >= PTR_REQ_MAX ||
+                (cnt > 0 && now - s_link_ptr_tick[conn_idx] <
+                                rt_tick_from_millisecond(PTR_REQ_GAP_MS));
+    if (!skip)
     {
-        LOG_I("conn %d interval %d.%02d ms: already fast enough", conn_idx, cur * 125 / 100,
-              cur * 125 % 100);
-        return;
+        s_link_ptr_cnt[conn_idx] = (uint8_t)(cnt + 1);
+        s_link_ptr_tick[conn_idx] = now;
     }
-    LOG_I("conn %d interval %d -> request pointer params (15 ms, latency %d)", conn_idx, cur,
-          PTR_LINK_LATENCY);
+    rt_hw_interrupt_enable(level);
+    if (skip)
+        return;
+    LOG_W("conn %d interval %d -> request pointer params (15 ms, latency %d), #%d", conn_idx,
+          cur, PTR_LINK_LATENCY, cnt + 1);
     skaiwalk_ble_app_update_conn_param(conn_idx, PTR_LINK_INTV, PTR_LINK_INTV, PTR_LINK_LATENCY,
                                        PTR_LINK_TIMEOUT);
 }
@@ -833,6 +863,7 @@ void skaiwalk_disconnected_ind(ble_gap_disconnected_ind_t *ind)
         ble_tpc_reset();
         g_ble_perf_is_fast = false;
         g_ble_perf_level = BLE_PERF_SLOW;
+        g_ble_perf_dirty = true;
         g_phy_2m = false; /* a fresh link starts at 1M (D) */
         /* 雙連線:手機斷了,它的 conn_idx 之後可能被電腦重用 —— 不能讓電腦被當成手機。
            手機重連後的 LOGIN/BOND 會再設回來(set_main_phonepeer_addr)。 */
@@ -910,6 +941,18 @@ void skaiwatch_ble_set_performance(ble_perf_level_t level)
     {
         level = BLE_PERF_MEDIUM;
     }
+#ifdef APP_WATCH_LITE_OS
+    /* lite, touchpad open with the computer linked: the phone link must not go
+       FAST (15-35 ms, latency 0). A file sync to the phone at FAST was measured
+       taking the radio from the computer's 15 ms HID link: cursor updates every
+       ~30 ms, 55 moves dropped on a full TX queue, whole strokes lost
+       (_tp_diag.ps1, 2026-12-07). The sync still runs, at MEDIUM. OTA (ULTRA)
+       is not capped. */
+    if (level == BLE_PERF_FAST && app_control_get_mouse_mode() && ble_app_link_count() >= 2)
+    {
+        level = BLE_PERF_MEDIUM;
+    }
+#endif
     /* While a BLE DFU (OTA) is in flight, pin the link at ULTRA: ignore any
        request to drop below it. Voice (FAST/SLOW), file transfer and gesture
        set lower levels for their own latency needs, but SLOW (slave latency=9,
@@ -936,12 +979,26 @@ void skaiwatch_ble_set_performance(ble_perf_level_t level)
        even when the params don't change, which briefly stalls data flow.
        Callers can invoke this freely (e.g. start of every received file)
        and we collapse same-level requests into a no-op here. */
-    if (level == g_ble_perf_level)
+    if (level == g_ble_perf_level && !g_ble_perf_dirty)
     {
+        return;
+    }
+    /* The phone's link, never a guess: with a computer linked too (lite OS) a stale
+       watch_conn_id would re-tune the computer's HID link instead. Unknown phone
+       = nothing to tune yet; the level is left unapplied so it goes out later. */
+    if (s_second_link_allowed &&
+        (phone_device_idx >= 8 || phone_device_idx != SkaiWatchSys.watch_conn_id ||
+         !ble_app_link_is_up(phone_device_idx)))
+    {
+        LOG_W("ble_set_performance %d: phone link unknown (phone %d, watch_conn_id %d), skipped",
+              level, phone_device_idx, SkaiWatchSys.watch_conn_id);
+        g_ble_perf_level = level; /* wanted; applied once the phone is known */
+        g_ble_perf_dirty = true;
         return;
     }
     LOG_I("ble_set_performance %d -> %d", g_ble_perf_level, level);
     g_ble_perf_level = level;
+    g_ble_perf_dirty = false;
     g_ble_perf_is_fast = (level >= BLE_PERF_FAST); /* TPC yields only to FAST/ULTRA */
     switch (level)
     {
@@ -1028,7 +1085,11 @@ uint16_t skaiwalk_ble_app_notify(uint8_t *p_data, uint16_t data_length)
     value.value = p_data;
 
     int ret = sibles_write_value(phone_device_idx, &value);
-    if (ret == value.len) return ret;
+    if (ret == value.len)
+    {
+        s_phone_tx_bytes += ret;
+        return ret;
+    }
 
     for (int attempt = 0; attempt < BLE_NOTIFY_MAX_RETRIES; attempt++)
     {
@@ -1036,6 +1097,7 @@ uint16_t skaiwalk_ble_app_notify(uint8_t *p_data, uint16_t data_length)
         ret = sibles_write_value(phone_device_idx, &value);
         if (ret == value.len)
         {
+            s_phone_tx_bytes += ret;
             LOG_D("send retry success after %d attempts", attempt + 1);
             return ret;
         }
@@ -1163,7 +1225,10 @@ int audio_profile_send_voice_data(uint8_t *voice_data, uint16_t voice_data_len)
         value.idx = AUDIOPROFILE_AUDIO_VAL;
         value.len = voice_data_len;
         value.value = voice_data;
-        return sibles_write_value(target_conn_idx, &value);
+        int ret = sibles_write_value(target_conn_idx, &value);
+        if (ret > 0)
+            s_phone_tx_bytes += ret;
+        return ret;
     }
     LOG_E("no service");
     return 0;
@@ -2144,6 +2209,26 @@ void set_main_phonepeer_addr(void)
         rt_memcpy(peer_addr, env->conn_para.peer_addr.addr, 6);
     s_phone_addr_known = true;
     phone_device_idx = idx;
+    /* The phone's link is only known here (login / bond), not at connect: after a
+       reboot both peers reconnect before either logs in, so the connect handler's
+       "phone_device_idx == conn" check never matched and watch_conn_id kept 0 —
+       which in a lite dual link can be the COMPUTER. Every perf-level request then
+       re-tuned the computer's HID link to the phone profiles (MEDIUM: 30-50 ms,
+       latency 2 = the cursor lag, measured 2026-12-07). */
+    if (idx < 8)
+    {
+        SkaiWatchSys.watch_conn_id = idx;
+        SkaiWatchSys.conn_interval = s_link_intv[idx];
+        SkaiWatchSys.conn_latency = s_link_lat[idx];
+        /* Until now nothing tuned the phone's link: it sits on what the phone
+           picked at reconnect (seen: 15 ms, latency 1). Two 15 ms links leave the
+           computer's HID link every other radio slot (cursor updates ~30 ms), so
+           put the phone on the profile it should be on (screen on = MEDIUM).
+           Only while that has not reached this link yet (g_ble_perf_dirty: fresh
+           link or skipped request) — login / bond messages repeat. */
+        if (g_ble_perf_dirty)
+            skaiwatch_ble_set_performance(g_ble_perf_level);
+    }
     LOG_D("phone_device_idx: %d", phone_device_idx);
 }
 
@@ -2175,7 +2260,7 @@ int ble_app_event_handler(uint16_t event_id, uint8_t *data, uint16_t len,
             s_link_lat[ind->conn_idx] = ind->con_latency;
             s_link_intv_max[ind->conn_idx] = ind->con_interval;
             s_link_upd[ind->conn_idx] = 0;
-            s_link_ptr_req &= (uint8_t)~(1u << ind->conn_idx);
+            s_link_ptr_cnt[ind->conn_idx] = 0;
         }
         env->conn_idx = ind->conn_idx;
         env->conn_para.conn_interval = ind->con_interval;

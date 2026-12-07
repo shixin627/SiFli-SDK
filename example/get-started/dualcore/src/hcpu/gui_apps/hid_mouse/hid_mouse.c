@@ -13690,8 +13690,14 @@ void hid_mouse_enter_mode(void)
        link for 15 ms itself). Pinning the PHONE link at FAST (15-35 ms, latency 0,
        2M) on top only makes the two links fight for radio slots — the computer's
        connection events get skipped and the cursor stutters. The phone stays at
-       the screen-on idle tier. */
-    if (!pc_link_connected())
+       the screen-on idle tier — and is brought DOWN to it here if something (a
+       file sync to the phone) had raised it to FAST before the touchpad opened:
+       once mouse mode is on, downgrades are blocked and the sync's FAST would
+       hold for the whole session (cursor updates ~30 ms, measured 2026-12-07).
+       Raises during mouse mode are capped in skaiwatch_ble_set_performance. */
+    if (pc_link_connected())
+        skaiwatch_ble_set_performance(BLE_PERF_MEDIUM);
+    else
 #endif
         skaiwatch_ble_set_performance(BLE_PERF_FAST);
     app_control_set_mouse_mode(true);

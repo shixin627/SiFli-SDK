@@ -269,8 +269,9 @@ static bool s_sw_active;          /* GUI: an app-switch drag is in progress */
    latency 2, measured 2026-12-07) until the watch asks. Asking only when the
    touchpad opened left the first strokes of every connection on 45 ms (cursor
    gaps > 50 ms), so the worker asks once the computer has been linked for
-   PC_PTR_SETTLE_MS (encryption / HID setup done). Once per connection: the
-   request itself is guarded in ble_app_link_request_pointer_params. */
+   PC_PTR_SETTLE_MS (encryption / HID setup done), and keeps checking: if the
+   interval goes back up later the request goes out again (rate-limited in
+   ble_app_link_request_pointer_params). */
 #define PC_PTR_POLL_MS 1000
 #define PC_PTR_SETTLE_MS 2000
 

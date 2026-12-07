@@ -184,7 +184,12 @@ static void pair_btn_cb(lv_event_t *e)
 
 static void mouse_enter(void)
 {
-    if (lv_top_panel_mouse_mode())
+    /* Mouse mode can already be on without us (it came up before the computer was
+       recognised, e.g. a swipe-up right after a reboot): adopt it instead of
+       returning, or nothing tracks it — no idle timeout, no exit on disconnect,
+       the IMU stays subscribed (found by _tp_diag.ps1, 2026-12-07). */
+    bool already = lv_top_panel_mouse_mode();
+    if (already && s_mouse_on)
         return;
     /* Never the phone-relayed device registry: the trackpad drives the computer
        over BLE HID (lv_top_panel's activate points HID at it). */
@@ -192,7 +197,8 @@ static void mouse_enter(void)
     /* Before the mouse layer comes up: the computer link's interval is whatever the
        computer picked (often 30-50 ms) unless the watch asks — the occasional lag. */
     pc_link_request_pointer_link();
-    clock_main_mouse_mode_enter();
+    if (!already)
+        clock_main_mouse_mode_enter();
     pc_link_select_hid_target();
     s_mouse_on = true;
     check_is_at_home(); /* -> false: air mouse pipeline runs */
@@ -220,6 +226,9 @@ static void mouse_exit(void)
 #if TP_LATENCY_BENCH
 void pc_touchpad_bench_leave(void)
 {
+    hint_hide();
+    if (lv_top_panel_mouse_mode())
+        s_mouse_on = true; /* ours to close even if it was never adopted */
     mouse_exit();
 }
 #endif
