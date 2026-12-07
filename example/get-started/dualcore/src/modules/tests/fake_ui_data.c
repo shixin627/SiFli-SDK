@@ -1074,3 +1074,37 @@ static int media_fake(int argc, char *argv[])
     return 0;
 }
 MSH_CMD_EXPORT(media_fake, media_fake [title] [artist] - inject phone media title (0x46));
+
+/* ---- BLE HID mouse provider (sim) --------------------------------------
+   ble_hid.c is not in the PC sim build (BSP_USING_BLE_HID off), so nothing
+   registers control_provider.ble_hid_mouse_*; the PC touchpad page calls
+   several of them unguarded and the first tap jumped to address 0. Fill the
+   empty slots with no-ops that log button events (not motion - it floods),
+   so _sim_regress / dev scripts can see a tap land as a click. */
+#include "bloc_control.h"
+
+static void sim_hid_left_press(void)    { rt_kprintf("[sim-hid] left_press\n"); }
+static void sim_hid_left_release(void)  { rt_kprintf("[sim-hid] left_release\n"); }
+static void sim_hid_left_click(void)    { rt_kprintf("[sim-hid] left_click\n"); }
+static void sim_hid_right_press(void)   { rt_kprintf("[sim-hid] right_press\n"); }
+static void sim_hid_right_release(void) { rt_kprintf("[sim-hid] right_release\n"); }
+static void sim_hid_right_click(void)   { rt_kprintf("[sim-hid] right_click\n"); }
+static void sim_hid_move(int8_t dx, int8_t dy) { (void)dx; (void)dy; }
+static void sim_hid_scroll(int8_t delta)       { (void)delta; }
+
+static int sim_hid_mouse_provider_init(void)
+{
+    ControlProvider *p = &control_provider;
+    if (!p->ble_hid_mouse_left_press)    p->ble_hid_mouse_left_press = sim_hid_left_press;
+    if (!p->ble_hid_mouse_left_release)  p->ble_hid_mouse_left_release = sim_hid_left_release;
+    if (!p->ble_hid_mouse_left_click)    p->ble_hid_mouse_left_click = sim_hid_left_click;
+    if (!p->ble_hid_mouse_right_press)   p->ble_hid_mouse_right_press = sim_hid_right_press;
+    if (!p->ble_hid_mouse_right_release) p->ble_hid_mouse_right_release = sim_hid_right_release;
+    if (!p->ble_hid_mouse_right_click)   p->ble_hid_mouse_right_click = sim_hid_right_click;
+    if (!p->ble_hid_mouse_move)          p->ble_hid_mouse_move = sim_hid_move;
+    if (!p->ble_hid_mouse_wheel_scroll)  p->ble_hid_mouse_wheel_scroll = sim_hid_scroll;
+    if (!p->ble_hid_mouse_pan_scroll)    p->ble_hid_mouse_pan_scroll = sim_hid_scroll;
+    return 0;
+}
+INIT_APP_EXPORT(sim_hid_mouse_provider_init);
+
