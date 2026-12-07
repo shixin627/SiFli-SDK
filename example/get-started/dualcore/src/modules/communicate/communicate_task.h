@@ -34,6 +34,7 @@ bool commu_send_active_device_force(const char *device_id); /* mouse page: alway
 void commu_web_control_enable(bool enabled);
 void commu_web_control_route(bool web_route);
 void commu_web_control_active(bool active);
+void commu_send_pointer_busy(bool on);
 void commu_web_control_touch(bool down);
 void commu_web_control_motion(float yaw_right_dps, float pitch_down_dps);
 void commu_web_control_disconnect(void);

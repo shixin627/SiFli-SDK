@@ -358,6 +358,12 @@ extern "C"
            手機每次改值、每次連上都推一次。watch_input_prefs_get() 讀。
            Keep in lockstep with WatchProtocol.kt SKAILINK_KEY_INPUT_PREFS. */
         KEY_INPUT_PREFS = 0x35,
+        /* watch→phone (UPLINK) 0x36 {"on":1|0}(lite OS):觸控板正在驅動電腦(滑鼠模式 +
+           電腦連著)。手機與電腦共用手錶的 radio,on 的期間手機把大量傳輸(圖示比對、
+           大頭貼、程式推送等可延後的 bulk)暫停,off 再續;手錶自己同期也暫停檔案同步。
+           手錶在狀態改變時送,手機重連(登入)後補送一次目前狀態;手機斷線時自行視為 0。
+           沒有回覆鍵。Keep in lockstep with WatchProtocol.kt/.swift SKAILINK_KEY_POINTER_BUSY. */
+        KEY_POINTER_BUSY = 0x36,
     } SKAI_LINK_KEY;
 
     /* Dispatched from communicate_parse.c for cmd_id == SKAI_LINK_COMMAND_ID.

@@ -197,6 +197,29 @@ char *get_sync_in_file_path(void)
  * @param file_path Path to the file to be synchronized
  * @return 1 on success, 0 on failure
  */
+#ifdef APP_WATCH_LITE_OS
+/* lite: hold file syncs to the phone while the touchpad drives a computer. A sync
+   (health JSON, the watch log: ~25 KB after a reconnect) shares the radio with the
+   computer's 15 ms HID link and was measured to drop cursor updates to ~30 ms and
+   lose whole strokes (2026-12-07). It resumes when the touchpad closes. Capped so a
+   touchpad left open does not hold the queue forever. */
+extern bool pc_link_pointer_busy(void);
+#define SYNC_POINTER_WAIT_STEP_MS 500
+#define SYNC_POINTER_WAIT_MAX_MS (10 * 60 * 1000)
+static void sync_wait_pointer_idle(const char *file_path)
+{
+    uint32_t waited = 0;
+    if (!pc_link_pointer_busy())
+        return;
+    LOG_W("sync %s: held while the touchpad is in use", file_path);
+    while (pc_link_pointer_busy() && waited < SYNC_POINTER_WAIT_MAX_MS)
+    {
+        rt_thread_mdelay(SYNC_POINTER_WAIT_STEP_MS);
+        waited += SYNC_POINTER_WAIT_STEP_MS;
+    }
+}
+#endif
+
 static int sync_file_to_remote_client(const char *file_path)
 {
     struct stat file_stat;
@@ -206,6 +229,9 @@ static int sync_file_to_remote_client(const char *file_path)
     bool ok;
 
     s_send_ok = 0;
+#ifdef APP_WATCH_LITE_OS
+    sync_wait_pointer_idle(file_path);
+#endif
 
     // Get file size first
     if (stat(file_path, &file_stat) == 0)

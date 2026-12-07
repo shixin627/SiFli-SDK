@@ -909,6 +909,13 @@ void commu_web_control_route(bool web_route)
     rt_mutex_release(&s_web_control_mutex);
 }
 
+/* KEY_POINTER_BUSY (lite OS): the touchpad is driving the computer — the phone
+   holds its deferrable bulk traffic until {"on":0}. pc_link.c worker thread. */
+void commu_send_pointer_busy(bool on)
+{
+    (void)commu_send_string(SKAI_LINK_COMMAND_ID, KEY_POINTER_BUSY, on ? "{\"on\":1}" : "{\"on\":0}");
+}
+
 void commu_web_control_active(bool active)
 {
     rt_mutex_take(&s_web_control_mutex, RT_WAITING_FOREVER);

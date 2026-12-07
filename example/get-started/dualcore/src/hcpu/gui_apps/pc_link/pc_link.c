@@ -11,6 +11,7 @@
 #include "pc_link.h"
 #include "ble_hid.h"
 #include "ui_handler.h"
+#include "watch_global_data.h"
 
 #define DBG_TAG "pc_link"
 #define DBG_LVL DBG_LOG
@@ -275,6 +276,38 @@ static bool s_sw_active;          /* GUI: an app-switch drag is in progress */
 #define PC_PTR_POLL_MS 1000
 #define PC_PTR_SETTLE_MS 2000
 
+bool pc_link_pointer_busy(void)
+{
+    extern bool app_control_get_mouse_mode(void);
+    return app_control_get_mouse_mode() && pc_link_connected();
+}
+
+/* KEY_POINTER_BUSY to the phone on every change, and once more after the phone
+   (re)logs in — it treats a disconnect as "not busy". Worker thread: never the
+   BLE task (commu_send_* may block on the TX queue). */
+static void pc_link_pointer_busy_poll(void)
+{
+#ifndef BSP_USING_PC_SIMULATOR
+    extern void commu_send_pointer_busy(bool on);
+    static int8_t s_sent = -1;
+    static bool s_phone_was_up;
+    bool phone_up = SkaiWatchSys.connected_to_phone;
+    if (!phone_up)
+    {
+        s_phone_was_up = false;
+        s_sent = -1;
+        return;
+    }
+    bool busy = pc_link_pointer_busy();
+    if (!s_phone_was_up || s_sent != (int8_t)busy)
+    {
+        s_phone_was_up = true;
+        s_sent = (int8_t)busy;
+        commu_send_pointer_busy(busy);
+    }
+#endif
+}
+
 static void pc_link_pointer_link_poll(void)
 {
 #ifndef BSP_USING_PC_SIMULATOR
@@ -296,14 +329,19 @@ static void pc_link_worker(void *param)
 {
     (void)param;
     uint8_t cmd;
+    rt_tick_t last_poll = rt_tick_get();
     while (1)
     {
-        if (rt_mq_recv(s_mq, &cmd, sizeof(cmd), rt_tick_from_millisecond(PC_PTR_POLL_MS)) !=
-            RT_EOK)
+        rt_err_t got = rt_mq_recv(s_mq, &cmd, sizeof(cmd), rt_tick_from_millisecond(PC_PTR_POLL_MS));
+        /* Polls run every PC_PTR_POLL_MS even while commands keep arriving. */
+        if (rt_tick_get() - last_poll >= rt_tick_from_millisecond(PC_PTR_POLL_MS))
         {
+            last_poll = rt_tick_get();
             pc_link_pointer_link_poll();
-            continue;
+            pc_link_pointer_busy_poll();
         }
+        if (got != RT_EOK)
+            continue;
         if (!pc_link_select_hid_target())
         {
             LOG_W("multitask cmd %d: no computer connected", cmd);

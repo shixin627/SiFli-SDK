@@ -59,6 +59,10 @@ void pc_link_request_pointer_link(void);
 /* One line (two rows) describing the computer link's connection parameters, for
    the Development page. */
 void pc_link_param_text(char *buf, size_t cap);
+
+/* The touchpad is driving the computer right now (mouse mode with a computer
+   linked): bulk traffic to the phone should wait. Any thread. */
+bool pc_link_pointer_busy(void);
 /** Control center "pair computer": fast connectable advertising as a mouse. */
 void pc_link_pair_start(void);
 /** Stop pairing advertising (back to the normal slow advertising). */
