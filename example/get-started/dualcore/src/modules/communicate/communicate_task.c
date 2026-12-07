@@ -18,6 +18,7 @@
 #include "communicate_parse_skailink.h"
 #include "web_control_state.h"
 #include <stdlib.h>
+#include <time.h>
 #include "cJSON.h"
 #include "watch_global_data.h"
 #include "watch_system_interact.h"
@@ -1297,16 +1298,35 @@ bool commu_send_ota_status(uint8_t status)
     return skaiwatch_ble_notify(buf, sizeof(buf));
 }
 
+/* Different on every boot, fixed for the rest of it. The phone keeps a record of the
+   notifications it already sent this watch and skips them on reconnect; the watch's
+   notification list lives in RAM, so after a reboot it is empty and nothing was being
+   re-sent (2026-12-08). Seeing this id change tells the phone the list is gone.
+   Wall clock (RTC survives a reboot) mixed with the boot-relative tick of the first
+   call: two boots agreeing on both is practically impossible. Never 0. */
+static uint32_t device_boot_id(void)
+{
+    static uint32_t boot_id;
+    if (boot_id == 0)
+    {
+        boot_id = (uint32_t)time(RT_NULL) ^ ((uint32_t)rt_tick_get() * 2654435761u);
+        if (boot_id == 0) boot_id = 1;
+    }
+    return boot_id;
+}
+
 bool commu_send_device_info(void)
 {
     if (!commu_can_send()) return false;
-    /* Payload: [board_id:2 BE][major:1][minor:1][rev:1] = 5 bytes */
-    uint8_t buf[L2_FIRST_VALUE_POS + 5];
-    l2_write_header(buf, SET_CONFIG_COMMAND_ID, KEY_DEVICEINFO_RETURN, 5);
+    /* Payload: [board_id:2 BE][major:1][minor:1][rev:1][boot_id:4 BE] = 9 bytes.
+       Older phones read only the first 5. */
+    uint8_t buf[L2_FIRST_VALUE_POS + 9];
+    l2_write_header(buf, SET_CONFIG_COMMAND_ID, KEY_DEVICEINFO_RETURN, 9);
     write_be16(buf + L2_FIRST_VALUE_POS, (uint16_t)CUSTOMER_BOARD_VER);
     buf[L2_FIRST_VALUE_POS + 2] = VERSION_MAJOR;
     buf[L2_FIRST_VALUE_POS + 3] = VERSION_MINOR;
     buf[L2_FIRST_VALUE_POS + 4] = VERSION_REVISION;
+    write_be32(buf + L2_FIRST_VALUE_POS + 5, device_boot_id());
     return skaiwatch_ble_notify(buf, sizeof(buf));
 }
 
