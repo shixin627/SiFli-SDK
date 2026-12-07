@@ -6,6 +6,7 @@
 
 #include <rtthread.h>
 #include <rtdevice.h>
+#include <rthw.h>
 #include <stdlib.h>
 #include <board.h>
 #include <string.h>
@@ -646,7 +647,8 @@ static volatile uint8_t s_link_ptr_req;
 
 /* 每條連線只要一次:連續兩筆參數請求曾把 LCPU BLE controller 弄掛(見
    skaiwalk_ble_app_update_conn_param),所以不在每次進觸控板時重發;電腦拒絕就維持原值。
-   已經夠快(≤15 ms)就不動。GUI thread 呼叫。 */
+   已經夠快(≤15 ms)就不動。電腦連上約 2 s 由 pc_link worker 呼叫(pc_link.c),
+   進觸控板時 GUI thread 也會呼叫(已要過就直接返回)。 */
 /* Current connection interval of a link, in 1.25 ms units (0 = unknown). */
 uint16_t ble_app_link_interval(uint8_t conn_idx)
 {
@@ -674,9 +676,13 @@ void ble_app_link_request_pointer_params(uint8_t conn_idx)
     if (!ble_app_link_is_up(conn_idx))
         return;
     uint8_t bit = (uint8_t)(1u << conn_idx);
-    if (s_link_ptr_req & bit)
-        return;
+    /* Test-and-set: the GUI thread and the pc_link worker both call this. */
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool done = (s_link_ptr_req & bit) != 0;
     s_link_ptr_req |= bit;
+    rt_hw_interrupt_enable(level);
+    if (done)
+        return;
     uint16_t cur = s_link_intv[conn_idx];
     if (cur != 0 && cur <= PTR_LINK_INTV)
     {

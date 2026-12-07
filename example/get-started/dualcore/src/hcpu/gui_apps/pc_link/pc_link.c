@@ -265,14 +265,44 @@ static pc_os_t pc_link_os(void)
 static uint8_t s_sw_mod;          /* worker: modifier held by the app switcher */
 static bool s_sw_active;          /* GUI: an app-switch drag is in progress */
 
+/* The computer link's interval is whatever the computer picked (Windows: 45 ms,
+   latency 2, measured 2026-12-07) until the watch asks. Asking only when the
+   touchpad opened left the first strokes of every connection on 45 ms (cursor
+   gaps > 50 ms), so the worker asks once the computer has been linked for
+   PC_PTR_SETTLE_MS (encryption / HID setup done). Once per connection: the
+   request itself is guarded in ble_app_link_request_pointer_params. */
+#define PC_PTR_POLL_MS 1000
+#define PC_PTR_SETTLE_MS 2000
+
+static void pc_link_pointer_link_poll(void)
+{
+#ifndef BSP_USING_PC_SIMULATOR
+    static uint8_t s_idx = 0xFF;
+    static rt_tick_t s_since;
+    uint8_t idx = pc_link_conn_idx();
+    if (idx != s_idx)
+    {
+        s_idx = idx;
+        s_since = rt_tick_get();
+        return;
+    }
+    if (idx != 0xFF && rt_tick_get() - s_since >= rt_tick_from_millisecond(PC_PTR_SETTLE_MS))
+        pc_link_request_pointer_link();
+#endif
+}
+
 static void pc_link_worker(void *param)
 {
     (void)param;
     uint8_t cmd;
     while (1)
     {
-        if (rt_mq_recv(s_mq, &cmd, sizeof(cmd), RT_WAITING_FOREVER) != RT_EOK)
+        if (rt_mq_recv(s_mq, &cmd, sizeof(cmd), rt_tick_from_millisecond(PC_PTR_POLL_MS)) !=
+            RT_EOK)
+        {
+            pc_link_pointer_link_poll();
             continue;
+        }
         if (!pc_link_select_hid_target())
         {
             LOG_W("multitask cmd %d: no computer connected", cmd);
