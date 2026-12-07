@@ -8,8 +8,16 @@ cwd = GetCurrentDir()
 
 src = []
 path = [cwd]
-src = Glob('*.cc') + Glob('*.c')
-
-group = DefineGroup('GestureRecognition', src, depend = ['BSP_USING_GESTURE_RECOGNITION'], CPPPATH = path)
+if GetDepend('BSP_USING_GESTURE_RECOGNITION'):
+    src = Glob('*.cc') + Glob('*.c')
+    group = DefineGroup('GestureRecognition', src, depend = [''], CPPPATH = path)
+elif GetDepend('APP_WATCH_LITE_OS') and not GetDepend('BSP_USING_PC_SIMULATOR'):
+    # Lite OS: no TFLite gesture model (TensorFlow Lite Micro is not linked).
+    # Keep only the model-file manifest so the phone's model sync still sees
+    # the same versions and does not re-push model files.
+    src = ['gesture_model_loader.c', 'gesture_detect_model_data.cc']
+    group = DefineGroup('GestureRecognition', src, depend = [''], CPPPATH = path)
+else:
+    group = []
 
 Return('group')

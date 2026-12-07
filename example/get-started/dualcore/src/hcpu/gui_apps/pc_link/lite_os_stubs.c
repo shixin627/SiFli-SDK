@@ -63,3 +63,12 @@ void tv_remote_handle_state(const char *name, const char *platform,
     (void)state;
     (void)detail;
 }
+
+/* GestureRecognition/gesture_recognition_task.c — lite has no TFLite gesture
+   model (TensorFlow Lite Micro is not linked). The saved threshold pref still
+   round-trips through watch_global_data unchanged. */
+#if !defined(BSP_USING_GESTURE_RECOGNITION) && !defined(BSP_USING_PC_SIMULATOR)
+static int s_gesture_recognition_threshold = 17;
+void set_gesture_recognition_threshold(int threshold) { s_gesture_recognition_threshold = threshold; }
+int get_gesture_recognition_threshold(void) { return s_gesture_recognition_threshold; }
+#endif

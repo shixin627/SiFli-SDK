@@ -26,6 +26,16 @@ config APP_WATCH_LITE_OS
         becomes notifications | control center, the bottom page lists the
         PC's open windows, and touching the watch face raises a PC touchpad.
 
+config WATCH_FULL_OS_TFLM
+    bool
+    default y if !APP_WATCH_LITE_OS
+    select PKG_USING_ARDUINO_TENSORFLOW_LITE_MICRO
+    select PKG_USING_TENSORFLOW_LITE_MICRO_CMSISNN
+    help
+        Full watch OS runs the TFLite tap/release gesture model
+        (BSP_USING_GESTURE_RECOGNITION). Lite OS never starts that thread,
+        so it leaves TensorFlow Lite Micro out of the image.
+
 config EMOJI_SUPPORT
     bool "Enable emoji image rendering support"
     default y

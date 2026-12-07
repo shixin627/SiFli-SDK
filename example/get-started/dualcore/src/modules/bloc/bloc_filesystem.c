@@ -331,9 +331,11 @@ void received_file_handler(const char *path)
     /* Check if it's a gesture model file */
     if (strstr(path, "gesture_release.tflite") != NULL)
     {
+#ifdef BSP_USING_GESTURE_RECOGNITION /* lite OS: no TFLite gesture model to reload */
         extern void init_gesture_recognition_release_model(void);
         unload_release_model();
         init_gesture_recognition_release_model();
+#endif
     }
     // else if (strncmp(path, "/JW_wf", 6) == 0)
     // {
