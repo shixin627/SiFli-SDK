@@ -72,3 +72,19 @@ static int s_gesture_recognition_threshold = 17;
 void set_gesture_recognition_threshold(int threshold) { s_gesture_recognition_threshold = threshold; }
 int get_gesture_recognition_threshold(void) { return s_gesture_recognition_threshold; }
 #endif
+
+/* app_layout/lv_chat_page.c — the AI chat room. Only the session pager and the
+   AI chat app open it, and neither is in lite, so the room never exists:
+   "not open", and conversation pushes from the phone are dropped. */
+bool chat_page_is_open(void) { return false; }
+bool chat_page_is_overlay_open(void) { return false; }
+void chat_page_close(void) {}
+void chat_page_release_content(void) {}
+void chat_page_apply_pending_state(void) {}
+void chat_page_start_voice_input(void) {}
+void chat_page_set_transcript(const char *text) { (void)text; }
+void skai_chat_on_conv_state(const uint8_t *json, uint16_t length)
+{
+    (void)json;
+    (void)length;
+}
