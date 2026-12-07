@@ -88,3 +88,9 @@ void skai_chat_on_conv_state(const uint8_t *json, uint16_t length)
     (void)json;
     (void)length;
 }
+
+#ifndef BSP_USING_ALARM_CLIENT
+/* client/alarm_client.c — lite has no alarm clock, so nothing is ever ringing
+   (the wrist-raise path asks this before waking the screen). */
+int32_t bloc_alarm_get_ringing_idx(void) { return -1; }
+#endif

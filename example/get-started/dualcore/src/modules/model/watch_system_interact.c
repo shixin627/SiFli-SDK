@@ -394,7 +394,9 @@ void interact_timer_reminder(void)
         peripheral_provider.hcpu_resume();
         rt_thread_mdelay(500);
     }
+#ifdef APP_ID_TIMER /* lite OS: no timer app */
     gui_app_run(APP_ID_TIMER);
+#endif
 }
 
 void interact_mic_v2t_input(void)

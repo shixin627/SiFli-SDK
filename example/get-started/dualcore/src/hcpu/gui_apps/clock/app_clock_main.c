@@ -425,9 +425,11 @@ void dial_widget_event(lv_event_t *e)
                     gui_app_run(APP_ID_MEDIA);
                     break;
 #endif
+#ifdef APP_ID_WEATHER /* lite OS: no weather app */
                 case app_id_weather:
                     gui_app_run(APP_ID_WEATHER);
                     break;
+#endif
                 default:
                     break;
                 }

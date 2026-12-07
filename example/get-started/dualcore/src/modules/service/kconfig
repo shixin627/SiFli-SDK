@@ -17,6 +17,7 @@ menu "Select data service"
 
         config BSP_USING_ALARM_MANAGER_SVC
             bool "Enable alarm manager Service"
+            depends on !APP_WATCH_LITE_OS # lite OS: no alarm clock
             default n   
         if BSP_USING_ALARM_MANAGER_SVC
             config BSP_ALARM_MAX

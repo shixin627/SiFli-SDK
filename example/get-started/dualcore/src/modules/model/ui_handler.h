@@ -18,7 +18,9 @@ extern "C"
 #define APP_ID_QRCODE "qrcode"
 #define APP_ID_MAIN "Main"
 #define APP_ID_CALCULATOR "calculator"
+#ifndef APP_WATCH_LITE_OS /* lite OS:計時器、天氣、鬧鐘 app 都不編,入口一併拿掉 */
 #define APP_ID_TIMER "timer"
+#endif
 #define APP_ID_EXERCISE "exercise"
 #define APP_ID_FLASHLIGHT "flashlight"
 /* In-watch @-conversation chat room, opened from the left page as a real gui_app (lv_chat_page.c)
@@ -33,7 +35,9 @@ extern "C"
 #define APP_ID_RECORDER "recorder"
 #define APP_ID_SETTING "setting"
 #define APP_ID_SPEECH "speech"
+#ifndef APP_WATCH_LITE_OS
 #define APP_ID_WEATHER "weather"
+#endif
 #define APP_ID_PHOTO "photo"
 #ifndef APP_WATCH_LITE_OS /* lite OS:沒有音樂 app,只留通知欄的媒體卡片 */
 #define APP_ID_MEDIA "media"
@@ -45,7 +49,9 @@ extern "C"
 #define APP_ID_CAMERA "camera"
 // #define APP_ID_SLEEP "sleep"   /* Sleep UI app removed; sleep data still uploaded via commu_send_sleep_data() */
 // ----- Todo
+#ifndef APP_WATCH_LITE_OS
 #define APP_ID_ALARM "alarm"
+#endif
 /* SkaiApp host — AI-generated declarative mini-apps (SkaiLink ADR-0037) */
 #define APP_ID_SKAIAPP "skaiapp"
 #ifdef PKG_USING_QUICKJS
