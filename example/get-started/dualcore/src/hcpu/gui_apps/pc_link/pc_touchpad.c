@@ -217,6 +217,13 @@ static void mouse_exit(void)
     LOG_I("touchpad down");
 }
 
+#if TP_LATENCY_BENCH
+void pc_touchpad_bench_leave(void)
+{
+    mouse_exit();
+}
+#endif
+
 static void timer_cb(lv_timer_t *t)
 {
     (void)t;

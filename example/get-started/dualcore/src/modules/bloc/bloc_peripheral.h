@@ -225,6 +225,7 @@ extern "C"
        screen is awake. */
 #define IMU_DEMAND_MOUSE (1u << 0) /* mouse mode: air mouse, dial, handwriting, web control */
     void peripheral_imu_demand_set(uint8_t who, bool on);
+    uint8_t peripheral_imu_demand_get(void);
 #endif
 
 #ifdef SOC_BF0_LCPU

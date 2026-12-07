@@ -136,7 +136,76 @@ void ble_pc_link_svc_init(void)
     g_pc_link_hdl = sibles_register_svc_128(&svc);
     if (g_pc_link_hdl)
         sibles_register_cbk(g_pc_link_hdl, pc_link_get_cbk, pc_link_set_cbk);
+#if TP_LATENCY_BENCH
+    {
+        extern void tp_diag_svc_init(void);
+        tp_diag_svc_init();
+    }
+#endif
 }
+
+#if TP_LATENCY_BENCH
+/* Bench builds only (pc_link.h): a second, separate service so a test script on
+   the computer can use it while the desktop app holds the PC-link service open
+   exclusively. GUIDs 00004350-0000-2000/2100/2200-454c-42494c464953.
+     WRITE 2100: one command byte for tp_bench_cmd() ('g' run, 'x' leave pad).
+     READ  2200: tp_bench_status() JSON. */
+enum tp_diag_att_list
+{
+    TP_DIAG_SVC,
+    TP_DIAG_WR_CHAR,
+    TP_DIAG_WR_VALUE,
+    TP_DIAG_RD_CHAR,
+    TP_DIAG_RD_VALUE,
+    TP_DIAG_ATT_NB
+};
+
+static struct attm_desc_128 tp_diag_att_db[] = {
+    [TP_DIAG_SVC] = {SERIAL_UUID_16(ATT_DECL_PRIMARY_SERVICE), PERM(RD, ENABLE), 0, 0},
+    [TP_DIAG_WR_CHAR] = {SERIAL_UUID_16(ATT_DECL_CHARACTERISTIC), PERM(RD, ENABLE), 0, 0},
+    [TP_DIAG_WR_VALUE] = {PC_LINK_UUID(0x21),
+                          PERM(WRITE_REQ, ENABLE) | PERM(WRITE_COMMAND, ENABLE),
+                          PERM(UUID_LEN, UUID_128) | PERM(RI, ENABLE), 16},
+    [TP_DIAG_RD_CHAR] = {SERIAL_UUID_16(ATT_DECL_CHARACTERISTIC), PERM(RD, ENABLE), 0, 0},
+    [TP_DIAG_RD_VALUE] = {PC_LINK_UUID(0x22), PERM(RD, ENABLE),
+                          PERM(UUID_LEN, UUID_128) | PERM(RI, ENABLE), 256},
+};
+static uint8_t g_tp_diag_uuid[ATT_UUID_128_LEN] = PC_LINK_UUID(0x20);
+static sibles_hdl g_tp_diag_hdl;
+static char s_tp_diag_buf[256];
+
+static uint8_t *tp_diag_get_cbk(uint8_t conn_idx, uint8_t idx, uint16_t *len)
+{
+    (void)conn_idx;
+    *len = 0;
+    if (idx != TP_DIAG_RD_VALUE)
+        return NULL;
+    int n = tp_bench_status(s_tp_diag_buf, sizeof(s_tp_diag_buf));
+    *len = (uint16_t)(n < 0 ? 0 : (n >= (int)sizeof(s_tp_diag_buf) ? sizeof(s_tp_diag_buf) - 1 : n));
+    return (uint8_t *)s_tp_diag_buf;
+}
+
+static uint8_t tp_diag_set_cbk(uint8_t conn_idx, sibles_set_cbk_t *para)
+{
+    (void)conn_idx;
+    if (para->idx == TP_DIAG_WR_VALUE && para->len >= 1)
+        tp_bench_cmd(para->value[0]);
+    return 0;
+}
+
+void tp_diag_svc_init(void)
+{
+    sibles_register_svc_128_t svc;
+    svc.att_db = (struct attm_desc_128 *)&tp_diag_att_db;
+    svc.num_entry = TP_DIAG_ATT_NB;
+    svc.sec_lvl = PERM(SVC_AUTH, UNAUTH) | PERM(SVC_UUID_LEN, UUID_128) | PERM(SVC_MI, DISABLE);
+    svc.uuid = g_tp_diag_uuid;
+    g_tp_diag_hdl = sibles_register_svc_128(&svc);
+    if (g_tp_diag_hdl)
+        sibles_register_cbk(g_tp_diag_hdl, tp_diag_get_cbk, tp_diag_set_cbk);
+    LOG_W("TPB diag service %s", g_tp_diag_hdl ? "up" : "FAILED");
+}
+#endif
 
 /* GUI thread (pc_link.c): one JSON message to the desktop app. False when no app
    is listening — the page then keeps its "open the desktop app" line. */
@@ -282,6 +351,11 @@ static int ble_pc_link_svc_event_handler(uint16_t event_id, uint8_t *data, uint1
         if (g_pc_link_hdl)
             sibles_send_svc_changed_ind(ind->conn_idx, sibles_get_gatt_handle(g_pc_link_hdl, 0),
                                         sibles_get_gatt_handle(g_pc_link_hdl, PC_LINK_ATT_NB - 1));
+#if TP_LATENCY_BENCH
+        if (g_tp_diag_hdl)
+            sibles_send_svc_changed_ind(ind->conn_idx, sibles_get_gatt_handle(g_tp_diag_hdl, 0),
+                                        sibles_get_gatt_handle(g_tp_diag_hdl, TP_DIAG_ATT_NB - 1));
+#endif
 #endif
         break;
     }

@@ -131,13 +131,21 @@ void pc_link_pointer_pressed(void);
 /** The computer's multitask view closed itself (a click picked a window). */
 bool pc_link_multitask_dismissed(void);
 
-/* Touchpad -> computer cursor latency bench (tp_bench.c). 1 = the watch drives a
-   synthetic finger once a computer is connected; only for a bench build. */
+/* Touchpad -> computer cursor latency bench (tp_bench.c). 1 = a bench build: a
+   diagnostic GATT service (ble_pc_link_svc.c) lets the computer read the watch's
+   link / mouse / IMU state and start a synthetic finger ('g') or leave the
+   touchpad ('x'). Never in a shipped build. */
 #ifndef TP_LATENCY_BENCH
 #define TP_LATENCY_BENCH 0
 #endif
 #if TP_LATENCY_BENCH
 void tp_bench_install(void);
+/* BLE task: one command byte from the diagnostic service. */
+void tp_bench_cmd(uint8_t cmd);
+/* BLE task: the state as a short JSON object. */
+int tp_bench_status(char *buf, int cap);
+/* pc_touchpad.c: leave the touchpad the way the idle timeout does. */
+void pc_touchpad_bench_leave(void);
 #endif
 
 #ifdef __cplusplus

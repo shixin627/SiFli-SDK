@@ -272,6 +272,11 @@ void peripheral_imu_demand_set(uint8_t who, bool on)
         send_subscribe_event(SUBSCRIBE_ACCELEROMETER, after != 0);
     }
 }
+
+uint8_t peripheral_imu_demand_get(void)
+{
+    return s_imu_demand;
+}
 #endif
 
 static bool motor_on = false;
