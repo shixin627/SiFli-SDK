@@ -17,7 +17,18 @@ extern "C"
 #endif
 
 #include <stdint.h>
+#include <rtconfig.h>
 #include "watch_global_data.h" /* watch_sys_sleep_state_t */
+
+#ifdef APP_WATCH_LITE_OS
+/* Lite OS: no health features (founder 2026-12-07). bloc_health.c is not built,
+   the LCPU runs no background HR / sleep, so there is nothing to store or replay. */
+static inline void health_store_sleep_async(const watch_sys_sleep_state_t *state) { (void)state; }
+static inline void health_store_hr_async(uint32_t timestamp_utc, uint8_t bpm) { (void)timestamp_utc; (void)bpm; }
+static inline void health_store_hr_skip_async(uint32_t timestamp_utc, uint8_t reason) { (void)timestamp_utc; (void)reason; }
+static inline void health_backfill_hr_async(uint32_t since_ts) { (void)since_ts; }
+static inline void health_cleanup_old_files(void) {}
+#else
 
 /* IMPORTANT: both functions take watch_storage_api_lock() and touch flash, so
    they MUST be called off the BLE/RPC threads (KE_EVT2 4KB stack → STKOF).
@@ -60,6 +71,7 @@ void health_backfill_hr_async(uint32_t since_ts);
    unbounded. Takes watch_storage_api_lock(); call from a normal thread, not a
    BLE/RPC handler. */
 void health_cleanup_old_files(void);
+#endif /* APP_WATCH_LITE_OS */
 
 #ifdef __cplusplus
 }

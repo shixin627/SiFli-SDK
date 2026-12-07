@@ -5,6 +5,11 @@ menu "Select data service"
             select SENSOR_USING_HR
             default n
 
+        config BSP_USING_BG_HR
+            bool "Background daily HR curve sampler (periodic PPG bursts)"
+            depends on BSP_USING_HR_SVC
+            default y
+
         config BSP_USING_ACCE_SVC
             bool "Enable Accelerator Service"
             select ACC_USING_BMI270

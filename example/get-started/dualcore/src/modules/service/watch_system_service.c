@@ -18,6 +18,7 @@
 #include "data_service_provider.h"
 #include "watch_sys_service.h"
 #include "bloc_battery.h"
+#include "bloc_peripheral.h" /* is_sleep_mode / set_sleep_mode (sleep_fusion.h used to pull it in) */
 #ifdef ACC_USING_BMI270
     #include "bmi270_driver.h"  /* HW step counter API */
 #endif

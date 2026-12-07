@@ -2721,7 +2721,11 @@ int hr_service_register(void)
     hr_service_env.is_ready = RT_TRUE;
     // peripheral_provider.hr_set_power = hr_set_power;
 #ifndef SOC_BF0_HCPU
+#ifdef BSP_USING_BG_HR
     bg_hr_init(); /* start the 15-min background daily-HR-curve sampler */
+#else
+    (void)bg_hr_init; /* lite OS: no background HR curve (PPG stays on demand) */
+#endif
 #endif
     return 0;
 }
