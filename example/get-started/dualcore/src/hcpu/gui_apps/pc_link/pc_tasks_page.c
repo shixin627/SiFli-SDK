@@ -54,10 +54,6 @@ extern void app_clock_status_bar_return_home(void);
 static lv_obj_t *s_page = NULL;
 static lv_obj_t *s_wheel_host = NULL; /* arc_scroll's (never scrolled) list object */
 static lv_obj_t *s_header = NULL;
-static lv_obj_t *s_empty_hint = NULL;
-static lv_obj_t *s_pair_btn = NULL;   /* no computer: white capsule, toggles pairing */
-static lv_obj_t *s_pair_label = NULL;
-static lv_timer_t *s_pair_timer = NULL; /* while pairing: notice connect / timeout */
 static bool s_active;
 static bool s_drawn_connected; /* pc_link_connected() at the last refresh */
 
@@ -320,27 +316,6 @@ static void wheel_hide(void)
 
 static void page_refresh(void);
 
-/* While pairing: once a second, notice the computer connecting (or the pairing
-   timing out) and redraw. Deleted as soon as pairing is over. */
-static void pair_timer_cb(lv_timer_t *t)
-{
-    if (pc_link_pairing())
-        return;
-    lv_timer_del(t);
-    s_pair_timer = NULL;
-    page_refresh();
-}
-
-static void pair_btn_cb(lv_event_t *e)
-{
-    (void)e;
-    if (pc_link_pairing())
-        pc_link_pair_stop();
-    else
-        pc_link_pair_start();
-    page_refresh();
-}
-
 /* Rebuild from the latest list. `keep` = stay on the same window index if it is
    still there (a refresh while the page is open must not jump to the top). */
 static void page_refresh_ex(bool keep)
@@ -366,53 +341,17 @@ static void page_refresh_ex(bool keep)
 
     if (n == 0)
     {
+        /* No computer, or no window list (the desktop app is not running):
+           nothing in the middle. Without a computer this page cannot even be
+           reached — the dial does not pull it up, and pairing is the single
+           button in the middle of the dial (founder 2026-12-07). Connected,
+           it lands on the trackpad, which works without the app. */
         wheel_hide();
         if (s_arc)
             arc_scroll_set_enabled(s_arc, false);
-        lv_obj_clear_flag(s_empty_hint, LV_OBJ_FLAG_HIDDEN);
-        if (!connected)
-        {
-            /* No computer: just the pairing capsule (founder 2026-12-05) — one
-               tap starts pairing advertising right here, no trip through the
-               control center; a second tap stops it. While pairing, one grey
-               line says what to do on the computer. */
-            bool pairing = pc_link_pairing();
-            lv_obj_clear_flag(s_pair_btn, LV_OBJ_FLAG_HIDDEN);
-            lv_label_set_text(s_pair_label,
-                              pairing ? LV_EXT_STR_GET_BY_KEY(pc_pair_stop, "Stop Pairing")
-                                      : LV_EXT_STR_GET_BY_KEY(pc_pair, "Pair Computer"));
-            if (pairing)
-            {
-                lv_label_set_text(s_empty_hint, LV_EXT_STR_GET_BY_KEY(
-                                                    pc_pairing,
-                                                    "Pairing… add \"Skaiwalk Air\" in your "
-                                                    "computer's Bluetooth settings"));
-                lv_obj_set_style_text_color(s_empty_hint, lv_color_hex(0x8E8E93), 0);
-                lv_obj_align(s_pair_btn, LV_ALIGN_CENTER, 0, -36);
-                lv_obj_align_to(s_empty_hint, s_pair_btn, LV_ALIGN_OUT_BOTTOM_MID, 0, 18);
-                if (!s_pair_timer)
-                    s_pair_timer = lv_timer_create(pair_timer_cb, 1000, NULL);
-            }
-            else
-            {
-                lv_obj_add_flag(s_empty_hint, LV_OBJ_FLAG_HIDDEN);
-                lv_obj_align(s_pair_btn, LV_ALIGN_CENTER, 0, 0);
-            }
-        }
-        else
-        {
-            /* Connected, no window list (the desktop app is not running): nothing
-               in the middle — this page lands on the trackpad, and the trackpad
-               plus the computer's own multitask view still work without the app
-               (founder 2026-12-06: no "open the desktop app" line there). */
-            lv_obj_add_flag(s_pair_btn, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(s_empty_hint, LV_OBJ_FLAG_HIDDEN);
-        }
         return;
     }
 
-    lv_obj_add_flag(s_empty_hint, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(s_pair_btn, LV_OBJ_FLAG_HIDDEN);
     if (start >= n)
         start = n - 1;
     wheel_show(n, start);
@@ -459,16 +398,10 @@ static void ovl_restore(void)
     {
         /* Its tile went away while it was up: don't leave it on the top layer. */
         lv_obj_del(s_page);
-        s_page = s_wheel_host = s_header = s_empty_hint = NULL;
-        s_pair_btn = s_pair_label = NULL;
+        s_page = s_wheel_host = s_header = NULL;
         s_arc = NULL; /* freed with its overlay */
         memset(s_bubble, 0, sizeof(s_bubble));
         s_n = 0;
-        if (s_pair_timer)
-        {
-            lv_timer_del(s_pair_timer);
-            s_pair_timer = NULL;
-        }
     }
 }
 
@@ -671,31 +604,6 @@ lv_obj_t *pc_tasks_page_create(lv_obj_t *tile)
     lv_obj_set_style_radius(s_header, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_pad_ver(s_header, 6, 0);
     lv_label_set_text(s_header, "");
-
-    s_empty_hint = lv_label_create(s_page);
-    lv_obj_set_width(s_empty_hint, 320);
-    lv_label_set_long_mode(s_empty_hint, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(s_empty_hint, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(s_empty_hint, LV_EXT_FONT_GET(get_system_font_size(-1)), 0);
-    lv_obj_set_style_text_color(s_empty_hint, lv_color_hex(0x8E8E93), 0);
-    lv_obj_align(s_empty_hint, LV_ALIGN_CENTER, 0, 30);
-
-    s_pair_btn = lv_obj_create(s_page);
-    lv_obj_remove_style_all(s_pair_btn);
-    lv_obj_set_size(s_pair_btn, LV_SIZE_CONTENT, 76);
-    lv_obj_set_style_min_width(s_pair_btn, 220, 0);
-    lv_obj_set_style_pad_hor(s_pair_btn, 40, 0);
-    lv_obj_set_style_radius(s_pair_btn, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(s_pair_btn, lv_color_white(), 0);
-    lv_obj_set_style_bg_opa(s_pair_btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(s_pair_btn, lv_color_hex(0xC7C7CC), LV_STATE_PRESSED);
-    lv_obj_clear_flag(s_pair_btn, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(s_pair_btn, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_event_cb(s_pair_btn, pair_btn_cb, LV_EVENT_SHORT_CLICKED, NULL);
-    s_pair_label = lv_label_create(s_pair_btn);
-    lv_obj_set_style_text_font(s_pair_label, LV_EXT_FONT_GET(get_system_font_size(0)), 0);
-    lv_obj_set_style_text_color(s_pair_label, lv_color_black(), 0);
-    lv_obj_center(s_pair_label);
 
     /* Right-edge band: turning it turns the wheel (no ends), tapping a bubble
        goes to that window. 256 px per WHEEL_STEP_DEG = one window per bubble

@@ -167,6 +167,22 @@ static lv_obj_t *dev_change_gaus_img = NULL;
 static void set_clock_main_status_opa(uint8_t opa, bool mask);
 static void set_dev_change_gaus_opa(uint8_t opa);
 lv_obj_t *control_center_layout_create(lv_obj_t *parent);
+#ifdef APP_WATCH_LITE_OS
+/* 下方 (1,2) 是電腦多工清單,只在電腦連著時才有意義;沒連時錶盤中央
+   已經有唯一的配對按鍵,所以錶盤這格不讓往上拉。tileview 的捲動方向
+   取自 tile->dir(set_tile_id / SCROLL_END 時套用),每次進場前依連線
+   狀態重設。 */
+static void home_tile_sync_dir(void)
+{
+    if (!app_clock_main_status_bar_down)
+        return;
+    lv_tileview_tile_t *home = (lv_tileview_tile_t *)app_clock_main_status_bar_down;
+    home->dir = LV_DIR_TOP | (pc_link_connected() ? LV_DIR_BOTTOM : LV_DIR_NONE);
+}
+#else
+#define home_tile_sync_dir() ((void)0)
+#endif
+
 static void notification_status_bar_cb(lv_event_t *event)
 {
     if (lv_disp_get_rotation(NULL) == LV_DISP_ROT_90 ||
@@ -213,6 +229,7 @@ static void notification_status_bar_cb(lv_event_t *event)
                 control_center_applist_ensure();
             }
             /* 下緣往上拉 = 滑鼠入口停車位 (1,2):只有一張圖示,沒有懶建內容。 */
+            home_tile_sync_dir();
             lv_obj_set_tile_id(app_clock_main_status_bar, 1, 1, false);
             lv_obj_clear_flag(app_clock_main_status_bar, LV_OBJ_FLAG_HIDDEN);
             lv_obj_clear_flag(gaus_dial_bg, LV_OBJ_FLAG_HIDDEN);
@@ -409,6 +426,7 @@ void clock_main_notify_follow_begin(void)
     /* 垂直拉可能往下開控制中心+App List:App List 網格懶建,拖曳前先建好
        (方向這時還不知道,往上開面板的話多建也只是下一次 release 收掉)。 */
     control_center_applist_ensure();
+    home_tile_sync_dir();
     lv_obj_set_tile_id(app_clock_main_status_bar, 1, 1, false); /* snap HOME, no anim */
     lv_obj_clear_flag(app_clock_main_status_bar, LV_OBJ_FLAG_HIDDEN);
     if (gaus_dial_bg && lv_obj_is_valid(gaus_dial_bg))
@@ -420,6 +438,10 @@ void clock_main_notify_follow_update(lv_coord_t dy)
 {
     if (!app_clock_main_status_bar || !lv_obj_is_valid(app_clock_main_status_bar))
         return;
+#ifdef APP_WATCH_LITE_OS
+    if (dy < 0 && !pc_link_connected())
+        dy = 0; /* 沒連電腦:下方清單不開(配對走錶盤中央那顆) */
+#endif
     lv_coord_t sy = LV_VER_RES - dy; /* dy>0 (下拉) -> sy<466 往 0 (通知) */
     if (sy < 0) sy = 0;
     if (sy > 2 * LV_VER_RES) sy = 2 * LV_VER_RES; /* dy<0 (上拉) -> 往 932 (控制頁) */
@@ -442,6 +464,10 @@ void clock_main_notify_follow_end(lv_coord_t dy, lv_coord_t vy)
         row = 2; /* 控制中心 + App List */
     else
         row = 1; /* 回錶盤 */
+#ifdef APP_WATCH_LITE_OS
+    if (row == 2 && !pc_link_connected())
+        row = 1;
+#endif
     lv_obj_set_tile_id(app_clock_main_status_bar, 1, row, true);
 }
 
