@@ -1684,6 +1684,10 @@ static void long_press_timer_callback(void *parameter)
 
     if (key_text != NULL && strcmp(key_text, "Space") == 0)
     {
+#ifdef APP_WATCH_LITE_OS
+        /* lite:沒有語音站,長按空白鍵不開麥克風、不跳輸入框(語音走右緣按住說話)。 */
+        return;
+#endif
         if (mouse_v2t_locked)
         {
             // V2T 鎖定中（input 滿 90 字尚未清空），不允許再次啟動
@@ -2105,7 +2109,13 @@ static void kbd_hide_bottom_chrome(void)
    上屏的符號,把它變成收下會讓使用者退不掉組字。 */
 static bool kbd_del_acts_as_exit(void)
 {
+#ifdef APP_WATCH_LITE_OS
+    /* lite(founder 2026-12-08):鍵盤上隨時要有 Backspace —— 框空了也照樣送退格給
+       電腦(字早已打進電腦的欄位),不變成「收下」。離開輸入模式走下拉輸入列等出口。 */
+    return false;
+#else
     return (input_length == 0 && s_py_len == 0);
+#endif
 }
 
 static void kbd_del_update_icon(void)
@@ -2377,7 +2387,13 @@ static void handle_proximity_input(lv_event_t *e)
                     }
                     else
                     {
+#ifdef APP_WATCH_LITE_OS
+                        /* lite(founder 2026-12-08):沒有語音站 —— 語音只走觸控板右緣
+                           按住說話鈕,地球鍵只在 英文→中文→數字→英文 之間循環。 */
+                        current_keyboard_mode = KEYBOARD_MODE_LETTERS;
+#else
                         to_voice = true;
+#endif
                     }
                     if (to_voice)
                     {
@@ -11756,6 +11772,45 @@ static void bottom_logo_long_press_cb(lv_event_t *e)
         s_logo_lp_consumed = true;
 }
 
+#ifdef APP_WATCH_LITE_OS
+/* lite 的輸入入口:直接進鍵盤站(輸入列在頂部 + 圓形鍵盤),不經過語音站。
+   同 mouse_open_voice_station() 的前半(重建版面、切模式),但不延後建鍵盤、
+   也不跑 kbd_lower_switch(false) 那段換到語音大框的動畫;進場一樣由下往上滑。 */
+static void mouse_open_keyboard_station_lite(void)
+{
+    s_kbd_from_drawer = false;
+    s_kbd_direct_field = false;
+    s_kbd_pending_wheel = false;
+    kbd_pinyin_clear();
+    current_keyboard_mode = KEYBOARD_MODE_LETTERS;
+    if (keyboard_container != NULL)
+    {
+        lv_obj_t *kb_parent = lv_obj_get_parent(keyboard_container);
+        lv_obj_del(keyboard_container);
+        create_circular_keyboard_layout(kb_parent);
+    }
+    apply_hid_mode(HID_MODE_KEYBOARD); /* 首次會建完整鍵盤(含圓形鍵盤) */
+    if (keyboard_container != NULL)
+    {
+        lv_anim_del(keyboard_container, NULL);
+        lv_obj_set_style_translate_x(keyboard_container, 0, 0);
+        lv_obj_set_style_translate_y(keyboard_container, 0, 0);
+    }
+    kbd_bar_set_voice_box(false); /* 輸入列 = 鍵盤站的藥丸 */
+    kbd_lower_set_keyboard(true); /* 顯示鍵盤、收起語音區 */
+    kbd_cand_refresh();
+    clear_input_display();
+    LOG_I("[kbd] lite: open keyboard station");
+    lv_obj_t *kc = mode_container[HID_MODE_KEYBOARD];
+    if (kc == NULL || !lv_obj_is_valid(kc))
+        return;
+    mode_set_visible(HID_MODE_TRACKPAD, true); /* 滑上來時底下露觸控板 */
+    lv_anim_del(kc, kbd_enter_slide_exec);
+    lv_obj_set_y(kc, LV_VER_RES);
+    lv_async_call(kbd_enter_slide_async, NULL);
+}
+#endif
+
 static void bottom_logo_cb(lv_event_t *e)
 {
     (void)e;
@@ -11780,12 +11835,8 @@ static void bottom_logo_cb(lv_event_t *e)
     }
 #ifdef APP_WATCH_LITE_OS
     /* lite(founder 2026-12-08):右緣已經是按住說話的麥克風(pc_dictation),bar 點擊
-       不再開語音辨識框/抽屜,直接進輸入站並在進場動畫落地後切到鍵盤輪盤
-       (同抽屜地球鍵的 s_kbd_pending_wheel 路徑,見 kbd_enter_slide_done)。 */
-    s_kbd_pending_wheel = true;
-    mouse_open_input_station(false);
-    if (current_hid_mode != HID_MODE_KEYBOARD)
-        s_kbd_pending_wheel = false; /* 進站被拒:別讓旗標留到下一次 */
+       不再開語音辨識框/抽屜,直接落在鍵盤站 —— 中間那個語音大框整個不經過。 */
+    mouse_open_keyboard_station_lite();
     return;
 #endif
     /* founder 2026-08-17:**一律**開 session/搜尋抽屜 —— 不再看 0x17 聚焦旗標分流。
