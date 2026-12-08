@@ -3328,11 +3328,17 @@ static void create_circular_keyboard_layout(lv_obj_t *parent)
 
     lv_obj_clear_flag(space_btn, LV_OBJ_FLAG_CLICKABLE);
     register_key_button(space_btn);
+#ifdef APP_WATCH_LITE_OS
+    /* lite(founder 2026-12-08):空白鍵上不放麥克風圖示 —— 語音只走觸控板右緣的
+       按住說話鈕。mic_icon 留 NULL,所有使用處都有 NULL/valid 防護。 */
+    mic_icon = NULL;
+#else
     mic_icon = lv_img_create(space_btn);
     lv_img_set_src(mic_icon, &icon_mic);
     lv_obj_align(mic_icon, LV_ALIGN_CENTER, 0, 0);
     lv_img_set_zoom(mic_icon, 256 * 0.7);
     lv_obj_set_style_img_opa(mic_icon, LV_OPA_30, LV_PART_MAIN);
+#endif
 
     // 紅色圓點 + 白色 X：mic 啟動時顯示，按下關 mic（預設隱藏）
     space_red_dot = lv_obj_create(space_btn);
