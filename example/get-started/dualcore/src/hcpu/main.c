@@ -2098,8 +2098,20 @@ static int audio_bt_name_event(uint16_t type, uint16_t event_id,
     (void)data;
     (void)data_len;
     if (type == BT_NOTIFY_COMMON && event_id == BT_NOTIFY_COMMON_BT_STACK_READY)
+    {
         bt_interface_set_local_name(sizeof(DEFAULT_LOCAL_NAME) - 1,
                                      (void *)DEFAULT_LOCAL_NAME);
+#ifdef APP_WATCH_LITE_OS
+        /* lite OS 不用傳統藍牙:手機接聽/掛斷走 BLE(Android 經手機 App、iPhone 走
+           ANCS),HFP 只有使用者自己在手機藍牙設定配過才用得到,App 不引導。它卻跟
+           BLE 同名「Skaiwalk Air」可被搜尋,Windows「新增裝置」列成「音訊」排在
+           滑鼠前面,點下去配成免持耳機 —— 電腦說已連線、手錶仍顯示「配對電腦」
+           (founder 2026-12-08)。整個關掉:BR/EDR 不可搜尋也不可連線,只留 BLE。
+           關閉狀態下 bt_cm 不會再自己打開 scan(它只在 BT_CM_OPENED 時恢復)。 */
+        bt_interface_close_bt();
+        LOG_I("lite OS: classic BT closed");
+#endif
+    }
     return 0;
 }
 #endif
@@ -2134,48 +2146,9 @@ void ble_app_second_link_allow(bool on)
     }
 }
 
-/* 配對電腦期間把傳統藍牙(HFP 免持,手機接電話用)藏起來:它跟 BLE 同名
-   「Skaiwalk Air」,Windows「新增裝置」會列成兩個「音訊」排在滑鼠前面,點下去配成
-   免持耳機 —— 電腦說已連線、手錶完全不知道(founder 2026-12-06)。只關 inquiry
-   scan(不可被搜尋),page scan 照舊,已配對的手機照樣重連。配對結束還原。 */
-#ifdef BT_FINSH
-static bool s_classic_hidden;
-static uint8_t s_classic_scan_saved;
-#endif
-
-static void pc_pairing_classic_hide(bool hide)
-{
-#ifdef BT_FINSH
-    if (hide == s_classic_hidden)
-        return;
-    if (hide)
-    {
-        s_classic_scan_saved = bt_interface_get_current_scan_mode();
-        bt_interface_set_scan_mode(0, (s_classic_scan_saved & 0x02) ? 1 : 0);
-    }
-    else
-    {
-        bt_interface_set_scan_mode((s_classic_scan_saved & 0x01) ? 1 : 0,
-                                   (s_classic_scan_saved & 0x02) ? 1 : 0);
-    }
-    s_classic_hidden = hide;
-    LOG_W("pc pairing: classic BT %s (scan 0x%x)", hide ? "hidden" : "restored",
-          s_classic_scan_saved);
-#else
-    (void)hide;
-#endif
-}
-
-/* 電腦已連上(配對自然結束,廣播已由連線流程收回):只還原傳統藍牙。 */
-void ble_app_pc_pairing_done(void)
-{
-    pc_pairing_classic_hide(false);
-}
-
 /* lite OS「配對電腦」:快速廣播(之後照 backoff 慢下來),HID 外觀 = 滑鼠。 */
 void ble_app_pc_pairing_start(void)
 {
-    pc_pairing_classic_hide(true);
     s_second_link_allowed = true;
     s_adv_interval = ADV_INTERVAL_FAST;
     ble_app_advertising_start(true, true);
@@ -2185,7 +2158,6 @@ void ble_app_pc_pairing_start(void)
    (電腦的重連照樣進得來,只是新電腦不容易搜到);手機也沒連 = 一般重連廣播。 */
 void ble_app_pc_pairing_stop(void)
 {
-    pc_pairing_classic_hide(false);
     adv_backoff_stop();
     if (SkaiWatchSys.gap_conn_state == GAP_CONN_STATE_CONNECTED)
         s_adv_interval = s_adv_slow;

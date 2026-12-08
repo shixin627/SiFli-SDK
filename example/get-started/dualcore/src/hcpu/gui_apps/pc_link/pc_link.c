@@ -35,7 +35,6 @@ extern bool ble_app_phone_addr_known(void);
 extern void ble_app_second_link_allow(bool on);
 extern void ble_app_pc_pairing_stop(void);
 extern void ble_app_pc_pairing_start(void);
-extern void ble_app_pc_pairing_done(void);
 #endif
 
 /* -------------------------------------------------------------------------- */
@@ -209,9 +208,6 @@ bool pc_link_pairing(void)
     if (pc_link_connected())
     {
         s_pairing = false; /* the connect already put advertising back to normal */
-#ifndef BSP_USING_PC_SIMULATOR
-        ble_app_pc_pairing_done(); /* classic BT discoverable again */
-#endif
         return false;
     }
     if (lv_tick_elaps(s_pair_tick) >= PC_PAIR_TIMEOUT_MS)
