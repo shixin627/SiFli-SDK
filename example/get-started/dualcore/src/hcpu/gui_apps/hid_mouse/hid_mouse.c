@@ -12936,8 +12936,9 @@ static void lite_appsw_cb(lv_event_t *e)
         {
             if (-dy > APPSW_PULL_SLOP_PX && -dy > LV_ABS(dx))
             {
-                /* 往上拉 = 拉出跟錶盤下方同款的電腦視窗清單(founder 2026-12-05),
-                   跟著手指;放開時 pc_tasks_overlay_pull 決定開或縮回。 */
+                /* 往上拉:原本拉出電腦視窗清單(founder 2026-12-05),2026-12-08 founder
+                   「很礙眼」拿掉。這一拉仍鎖成 axis 2 = 什麼都不做,只為了吃掉放開後
+                   那顆 CLICKED —— 不然上拉放開會被當成 tap 開鍵盤。 */
                 s_appsw_axis = 2;
                 s_devbar_dragging = true; /* 吃掉 CLICKED */
             }
@@ -12958,10 +12959,7 @@ static void lite_appsw_cb(lv_event_t *e)
             }
         }
         if (s_appsw_axis == 2)
-        {
-            pc_tasks_overlay_pull(dy < 0 ? -dy : 0, 0);
-            return;
-        }
+            return; /* 上拉:無動作(見上) */
         s_devbar_travel += v.x;
         /* 右拖 = 下一個。格數跟著手指:來回拖也對得上。 */
         int want = 1 + (int)(s_devbar_travel / APPSW_STEP_PX);
@@ -12987,19 +12985,6 @@ static void lite_appsw_cb(lv_event_t *e)
             s_appsw_axis = 0;
             pc_link_app_switch_end();
             devbar_update_name();
-        }
-        else if (s_appsw_axis == 2)
-        {
-            int up = 0;
-            if (indev && code == LV_EVENT_RELEASED)
-            {
-                lv_point_t p;
-                lv_indev_get_point(indev, &p);
-                up = s_appsw_start.y - p.y;
-                if (up < 0)
-                    up = 0;
-            }
-            pc_tasks_overlay_pull(up, 1); /* PRESS_LOST → 0 = 縮回 */
         }
         s_appsw_axis = 0;
     }
