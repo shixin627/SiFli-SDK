@@ -98,6 +98,13 @@ void pc_link_pick_task(int index);
 /** Any thread: the desktop app's raw list JSON {"name","os","t":[[title,app]]}.
     Copied and handed to the GUI thread (LVGL_MSG_TYPE_PC_TASKS_RAW). */
 void pc_link_post_tasks_json(const uint8_t *json, uint16_t len);
+/** Any thread: the computer's now-playing {"np":{"t":title,"a":artist,"p":0|1}}
+    ({"np":{}} = nothing playing). Its own single slot, drained with the list
+    (a song change never drops a pending window list); the trackpad's media
+    header shows it (hid_mouse_pc_media_set). */
+void pc_link_post_now_playing_json(const uint8_t *json, uint16_t len);
+/** GUI thread (hid_mouse.c): the computer's now-playing for the media header. */
+void hid_mouse_pc_media_set(const char *title, const char *artist, bool playing);
 /** GUI thread (ui_handler): parse the newest posted list and notify the listener. */
 void pc_link_apply_pending_tasks(void);
 /** One listener (the bottom page) redrawn whenever the list changes. */

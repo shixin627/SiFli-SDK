@@ -10395,6 +10395,19 @@ LV_IMG_DECLARE(img_media_next);
 LV_IMG_DECLARE(volume_up);
 LV_IMG_DECLARE(volume_down);
 
+/* The media header / sheet speaks for the phone's own media (0x46 + its album
+   art) only when the trackpad drives the phone directly. A remote target relays
+   its own now-playing (0x19); the lite OS's trackpad is the computer's, whose
+   now-playing comes from the desktop app ({"np"}, hid_mouse_pc_media_set). */
+static bool media_target_is_phone(void)
+{
+#ifdef APP_WATCH_LITE_OS
+    return false;
+#else
+    return !ble_hid_mouse_app_route();
+#endif
+}
+
 static void media_center_update_play_icon(bool playing)
 {
     media_center_play_state = playing;
@@ -11213,7 +11226,7 @@ static void media_sheet_set_open(bool open)
         if (media_center_title_label && lv_obj_is_valid(media_center_title_label))
         {
             const char *t = s_media_now_title;
-            if (!ble_hid_mouse_app_route())
+            if (media_target_is_phone())
             {
                 char *phone = get_media_title();
                 if (phone && phone[0]) t = phone;
@@ -11290,7 +11303,7 @@ static void mouse_media_header_sync(void)
        media_mask 佔位,跟錶盤在圖還沒到時長得一樣。 */
     if (s_media_hdr_art && lv_obj_is_valid(s_media_hdr_art))
     {
-        if (!ble_hid_mouse_app_route() && MEDIA_HEADER_IMG[0])
+        if (media_target_is_phone() && MEDIA_HEADER_IMG[0])
         {
             lv_img_set_src(s_media_hdr_art, MEDIA_HEADER_IMG);
             lv_img_set_zoom(s_media_hdr_art, 254);
@@ -11311,7 +11324,7 @@ static void mouse_media_header_sync(void)
    而檔案寫完後只有錶盤會重畫 —— 這裡讓滑鼠頁的那格也重讀一次。 */
 void hid_mouse_media_header_img_arrived(void)
 {
-    if (!s_media_hdr_art || !lv_obj_is_valid(s_media_hdr_art) || ble_hid_mouse_app_route())
+    if (!s_media_hdr_art || !lv_obj_is_valid(s_media_hdr_art) || !media_target_is_phone())
         return;
     lv_img_cache_invalidate_src(MEDIA_HEADER_IMG);
     lv_img_set_src(s_media_hdr_art, MEDIA_HEADER_IMG);
@@ -12001,8 +12014,9 @@ void mouse_mode_handle_media_title(const char *title)
 {
     /* This is the phone's OWN media (NOTIFY 0x46). When a remote target is the
        active selection, the media centre shows that device's now-playing instead
-       (mouse_mode_handle_remote_media_state / 0x19); ignore the phone's own here. */
-    if (ble_hid_mouse_app_route())
+       (mouse_mode_handle_remote_media_state / 0x19); ignore the phone's own here.
+       Lite: the trackpad is the computer's — the phone's song never shows there. */
+    if (!media_target_is_phone())
         return;
     /* R47:先進快取(header 靠它決定要不要現身),媒體頁在不在都一樣要記。 */
     {
@@ -12039,10 +12053,27 @@ void mouse_mode_handle_remote_media_state(const char *device_id, const char *tit
 
 void mouse_mode_handle_media_play_state(bool playing)
 {
+#ifdef APP_WATCH_LITE_OS
+    (void)playing; /* the phone's play state; the trackpad shows the computer's ({"np"}) */
+#else
     s_media_now_playing = playing;
     mouse_media_header_sync();
     media_center_update_play_icon(playing);
+#endif
 }
+
+#ifdef APP_WATCH_LITE_OS
+/* GUI thread (pc_link.c, {"np":…} from the desktop app): the computer's
+   now-playing. Empty title = nothing playing → the header folds away. */
+void hid_mouse_pc_media_set(const char *title, const char *artist, bool playing)
+{
+    mouse_media_now_set(title, artist, playing);
+    if (media_center_title_label && lv_obj_is_valid(media_center_title_label))
+        lv_label_set_text(media_center_title_label,
+                          (title && title[0]) ? title : "Media Title");
+    media_center_update_play_icon(playing);
+}
+#endif
 
 /**
  * @brief Creates the mouse screen

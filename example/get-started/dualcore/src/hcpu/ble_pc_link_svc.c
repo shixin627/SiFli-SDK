@@ -30,6 +30,9 @@
  *          {"dict":1|0|2|3} = dictation hold / release / type it / cancel
  *          (pc_dictation.c). The desktop answers with {"dt":"text","fin":0|1}
  *          (or {"dt":"","err":"why"}) on the WRITE characteristic.
+ *          The desktop also writes {"np":{"t":title,"a":artist,"p":0|1}} whenever
+ *          its now-playing changes (and once on subscribe); {"np":{}} = nothing
+ *          playing. The trackpad's media header shows it (lite: never the phone's).
  *   NOTIFY …-1300-… watch→desktop: dictation audio while the mic is held —
  *          [seq][prev lo][prev hi][step idx] + IMA ADPCM nibbles (16 kHz mono,
  *          low nibble first), each packet self-contained (pc_dictation.c).
@@ -90,6 +93,13 @@ static uint16_t s_mtu_value = 23;
 static uint8_t *s_pc_link_buf;
 static uint16_t s_pc_link_len;
 
+/* The desktop app went away: fold the computer's now-playing header. */
+static void pc_link_np_clear(void)
+{
+    static const char empty[] = "{\"np\":{}}";
+    pc_link_post_now_playing_json((const uint8_t *)empty, sizeof(empty) - 1);
+}
+
 static uint8_t *pc_link_get_cbk(uint8_t conn_idx, uint8_t idx, uint16_t *len)
 {
     (void)conn_idx;
@@ -120,9 +130,12 @@ static void pc_link_rx_chunk(const uint8_t *data, uint16_t len)
     s_pc_link_len += n;
     if (flags & 0x02)
     {
-        /* Dictation text ({"dt":…}) vs the window list ({"name":…}). */
+        /* Dictation text ({"dt":…}), now playing ({"np":…}) vs the window list
+           ({"name":…}). */
         if (s_pc_link_len >= 5 && rt_memcmp(s_pc_link_buf, "{\"dt\"", 5) == 0)
             pc_dictation_post_json(s_pc_link_buf, s_pc_link_len);
+        else if (s_pc_link_len >= 5 && rt_memcmp(s_pc_link_buf, "{\"np\"", 5) == 0)
+            pc_link_post_now_playing_json(s_pc_link_buf, s_pc_link_len);
         else
             pc_link_post_tasks_json(s_pc_link_buf, s_pc_link_len);
         s_pc_link_len = 0;
@@ -143,7 +156,10 @@ static uint8_t pc_link_set_cbk(uint8_t conn_idx, sibles_set_cbk_t *para)
         if (on)
             s_pc_link_mtu = (conn_idx == s_mtu_conn) ? s_mtu_value : 23;
         else
+        {
             s_pc_link_audio_on = false;
+            pc_link_np_clear(); /* the app left: its song is no longer known */
+        }
         LOG_I("pc-link: desktop app %s (conn %d, mtu %d)", on ? "subscribed" : "unsubscribed",
               conn_idx, s_pc_link_mtu);
         break;
@@ -443,6 +459,7 @@ static int ble_pc_link_svc_event_handler(uint16_t event_id, uint8_t *data, uint1
         {
             s_pc_link_conn = 0xFF; /* the desktop app's link is gone */
             s_pc_link_audio_on = false;
+            pc_link_np_clear();
         }
         break;
     }

@@ -5,6 +5,7 @@
  */
 #include <rtthread.h>
 #include <rthw.h>
+#include <stdlib.h>
 #include <string.h>
 #include <cJSON.h>
 #include "lvgl.h"
@@ -73,6 +74,28 @@ static void pc_fake(int argc, char **argv)
     }
 }
 MSH_CMD_EXPORT(pc_fake, sim: fake a connected computer);
+
+/* Sim: `pc_np [title [artist [0|1]]]` = the desktop app's now-playing ({"np"});
+   no title = nothing playing. */
+static void pc_np(int argc, char **argv)
+{
+    cJSON *root = cJSON_CreateObject();
+    cJSON *np = cJSON_AddObjectToObject(root, "np");
+    if (argc > 1)
+    {
+        cJSON_AddStringToObject(np, "t", argv[1]);
+        cJSON_AddStringToObject(np, "a", argc > 2 ? argv[2] : "");
+        cJSON_AddNumberToObject(np, "p", argc > 3 ? atoi(argv[3]) : 1);
+    }
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (json)
+    {
+        pc_link_post_now_playing_json((const uint8_t *)json, (uint16_t)strlen(json));
+        cJSON_free(json);
+    }
+}
+MSH_CMD_EXPORT(pc_np, sim: fake the computer now-playing);
 #endif
 
 uint8_t pc_link_conn_idx(void)
@@ -479,11 +502,21 @@ const char *pc_link_name(void) { return s_name; }
 
 void pc_link_set_tasks_listener(void (*cb)(void)) { s_listener = cb; }
 
+
+/* Copy a JSON string, cut on a UTF-8 character boundary (half a character
+   at the end would draw as garbage). */
 static void copy_str(char *dst, size_t cap, const cJSON *j)
 {
     const char *src = cJSON_IsString(j) ? j->valuestring : "";
-    rt_strncpy(dst, src, cap - 1);
-    dst[cap - 1] = '\0';
+    size_t n = strlen(src);
+    if (n >= cap)
+    {
+        n = cap - 1;
+        while (n > 0 && ((uint8_t)src[n] & 0xC0) == 0x80)
+            n--; /* src[n] starts the cut-off part: back up to a lead byte */
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
 }
 
 static void pc_link_set_tasks_json(const char *json)
@@ -522,11 +555,13 @@ static void pc_link_set_tasks_json(const char *json)
         s_listener();
 }
 
-/* Single-slot handoff, BLE task → GUI thread: only the newest list matters, so a
-   list that arrives before the GUI took the previous one replaces it. */
+/* Single-slot handoffs, BLE task → GUI thread: only the newest list (and the
+   newest now-playing) matters, so one that arrives before the GUI took the
+   previous one replaces it. Two slots so a song change never drops a list. */
 static char *s_tasks_pending;
+static char *s_np_pending;
 
-void pc_link_post_tasks_json(const uint8_t *json, uint16_t len)
+static void post_slot(char **slot, const uint8_t *json, uint16_t len)
 {
     if (json == NULL || len == 0)
         return;
@@ -536,8 +571,8 @@ void pc_link_post_tasks_json(const uint8_t *json, uint16_t len)
     memcpy(buf, json, len);
     buf[len] = '\0';
     rt_base_t level = rt_hw_interrupt_disable();
-    char *old = s_tasks_pending;
-    s_tasks_pending = buf;
+    char *old = *slot;
+    *slot = buf;
     rt_hw_interrupt_enable(level);
     if (old != NULL)
         rt_free(old);
@@ -546,12 +581,53 @@ void pc_link_post_tasks_json(const uint8_t *json, uint16_t len)
     lvgl_send_msg(msg);
 }
 
-void pc_link_apply_pending_tasks(void)
+static char *take_slot(char **slot)
 {
     rt_base_t level = rt_hw_interrupt_disable();
-    char *buf = s_tasks_pending;
-    s_tasks_pending = NULL;
+    char *buf = *slot;
+    *slot = NULL;
     rt_hw_interrupt_enable(level);
+    return buf;
+}
+
+void pc_link_post_tasks_json(const uint8_t *json, uint16_t len)
+{
+    post_slot(&s_tasks_pending, json, len);
+}
+
+void pc_link_post_now_playing_json(const uint8_t *json, uint16_t len)
+{
+    post_slot(&s_np_pending, json, len);
+}
+
+/* {"np":{"t":"title","a":"artist","p":1}} — anything missing reads as empty /
+   paused, so {"np":{}} (or a malformed one) folds the header away. */
+static void pc_link_apply_now_playing(const char *json)
+{
+    cJSON *root = cJSON_Parse(json);
+    cJSON *np = root ? cJSON_GetObjectItem(root, "np") : NULL;
+    cJSON *t = cJSON_IsObject(np) ? cJSON_GetObjectItem(np, "t") : NULL;
+    cJSON *a = cJSON_IsObject(np) ? cJSON_GetObjectItem(np, "a") : NULL;
+    cJSON *p = cJSON_IsObject(np) ? cJSON_GetObjectItem(np, "p") : NULL;
+    char title[64], artist[64]; /* = hid_mouse's header cache */
+    copy_str(title, sizeof(title), t);
+    copy_str(artist, sizeof(artist), a);
+    bool playing = (cJSON_IsNumber(p) && p->valueint != 0) || cJSON_IsTrue(p);
+    LOG_I("pc now playing: '%s' / '%s' %s", title, artist, playing ? "playing" : "paused");
+    hid_mouse_pc_media_set(title, artist, playing);
+    if (root)
+        cJSON_Delete(root);
+}
+
+void pc_link_apply_pending_tasks(void)
+{
+    char *np = take_slot(&s_np_pending);
+    if (np != NULL)
+    {
+        pc_link_apply_now_playing(np);
+        rt_free(np);
+    }
+    char *buf = take_slot(&s_tasks_pending);
     if (buf == NULL)
         return;
     if (strncmp(buf, "{\"dtest\"", 8) == 0)
