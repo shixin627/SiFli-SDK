@@ -466,6 +466,17 @@ static void finger_up(void)
         return;
     s_releasing = false;
     mic_off();
+    if (!s_heard)
+    {
+        /* Let go before the mic was live (~0.4 s warm-up): nothing was recorded,
+           so say how it works instead of "Didn't catch that" (founder
+           2026-12-08: a tap on the mic showed "Didn't catch that"). */
+        ble_pc_link_send("{\"dict\":3}");
+        if (s_panel)
+            lv_obj_add_flag(s_panel, LV_OBJ_FLAG_CLICKABLE);
+        show_msg(LV_EXT_STR_GET_BY_KEY(pc_dict_hold, "Hold to talk"));
+        return;
+    }
     ble_pc_link_send("{\"dict\":0}");
     /* Finger up: from now on the panel takes every tap, so one that misses the
        buttons never falls through to the touchpad and clicks the computer. */
@@ -549,6 +560,10 @@ static void finger_down(void)
     }
     if (!ble_pc_link_send("{\"dict\":1}"))
         return;
+    /* 64 kbit/s of audio needs the computer link's fast interval; the touchpad
+       asks for it when it opens, but a hold can start before that (or from the
+       desktop's dtest) — on the slow default most packets were dropped. */
+    pc_link_request_pointer_link();
     motor_pattern_tap();
     s_text[0] = '\0';
     panel_open();

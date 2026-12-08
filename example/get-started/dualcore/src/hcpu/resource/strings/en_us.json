@@ -228,6 +228,7 @@
   "pc_app": "App",
   "pc_dict_listening": "Listening...",
   "pc_dict_working": "Transcribing...",
+  "pc_dict_hold": "Hold to talk",
   "pc_dict_empty": "Didn't catch that",
   "pc_dict_failed": "Transcription failed",
   "pc_dict_send": "Type it",

@@ -228,6 +228,7 @@
   "pc_app": "App",
   "pc_dict_listening": "聆聽中…",
   "pc_dict_working": "辨識中…",
+  "pc_dict_hold": "按住說話",
   "pc_dict_empty": "沒有聽到內容",
   "pc_dict_failed": "辨識失敗",
   "pc_dict_send": "輸入",
