@@ -20,7 +20,7 @@ extern "C"
 #define VERSION_MAJOR 1
 #endif
 #define VERSION_MINOR 1
-#define VERSION_REVISION 196
+#define VERSION_REVISION 197
 #define VERSION_DEV 1
 
 #define MAX_GESTURE_SAMPLES 76
