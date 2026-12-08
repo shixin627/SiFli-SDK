@@ -7,7 +7,9 @@ description: >
   Use when the user
   says "發布手錶韌體", "release 1.2.3", "跑發布流程", "出一版", "release
   watch firmware", or wants the release_gui.py flow run from CI instead of
-  clicking through the Tk window.
+  clicking through the Tk window. Also the lite OS release (branch
+  feat/watch-lite-pc-touchpad, version 0.1.x) — "發 lite", "lite 上 OSS" —
+  which does NOT use the workflow: see "Lite OS release" below.
 ---
 
 # Watch release via GitHub Actions
@@ -123,3 +125,54 @@ dispatched workflow will just queue forever.
 
 `workflow_dispatch` only appears once `watch-release.yml` is on the default
 branch, so commit and push it before the first trigger.
+
+## Lite OS release (`feat/watch-lite-pc-touchpad`, version 0.1.x)
+
+Lite is a separate, never-merged branch, released **locally from this checkout**,
+not through `watch-release.yml`: no bench flash, no BLE MAC provisioning, and
+**never** the board-level `info.json`. Production watches read
+`skaiwatch/29/info.json` (the 1.1.x line); lite only lands in its own version
+folder `skaiwatch/29/0.1.<rev>/`, so it never replaces the production update.
+
+The checkout already sits in RELEASE mode (`set_build_mode.py status` → RELEASE,
+board 29). Do **not** run `set_build_mode.py release --version 0.1.x`: the header
+has two conditional `VERSION_MAJOR` lines (0 for lite, 1 otherwise) and the tool
+rewrites MAJOR. Lite gets major 0 from `APP_WATCH_LITE_OS`; only bump the revision.
+
+All paths are under `example/get-started/dualcore`.
+
+0. Check `src/hcpu/gui_apps/pc_link/pc_link.h` has `#define TP_LATENCY_BENCH 0`
+   (1 is the latency-test build with an extra diag GATT service).
+1. Read the published version first so you never reuse one:
+   `python -c "import oss_upload as o; c=o.load_credentials(); print(o.get_object(c,'skaiwatch/29/0.1.<rev>/info.json'))"`
+   must print `None` for the new rev. Bump only the revision, with `sed`
+   (PowerShell `Set-Content` adds a BOM):
+   `sed -i 's/^#define VERSION_REVISION <old>/#define VERSION_REVISION <new>/' src/modules/model/watch_global_data.h`
+2. Build, package, info.json, zip — the same steps CI runs, from `project/hcpu`:
+   ```
+   PYTHONUTF8=1 python -c "import release_ci as rc; print(rc.step_build('sf32lb56-watch', 'DEV lite OS (feat/watch-lite-pc-touchpad)：<這版的變更>；非正式版', False))"
+   ```
+   Must print `0`. Then `cmp watchOS/sys/hcpu.bin build_sf32lb56-watch_hcpu/main.bin`
+   and `grep version info.json` → `0.1.<new>`.
+3. Upload to the version folder only, verify, and confirm production is untouched
+   (from `project/hcpu`):
+   ```python
+   import hashlib, json, oss_upload as o
+   c = o.load_credentials()
+   prod = json.loads(o.get_object(c, "skaiwatch/29/info.json"))["version"]
+   for n in ("watchOS.zip", "info.json"):
+       k = "skaiwatch/29/0.1.<new>/" + n
+       o.put_object(c, k, n)
+       assert hashlib.md5(open(n, "rb").read()).digest() == hashlib.md5(o.get_object(c, k)).digest()
+   assert json.loads(o.get_object(c, "skaiwatch/29/info.json"))["version"] == prod
+   ```
+   Never call `release_ci.step_upload()` or `oss_upload.info_json_key()` for lite:
+   both write the board-level `info.json`.
+4. Commit only the header: `chore(watch): 版號升至 x.1.<new>（lite 0.1.<new> 上 OSS）`
+   (not `pc_console.log`, `tools/Impeller/*`, `tools/SifliTrace/SifliTrace.ini`),
+   and push `feat/watch-lite-pc-touchpad` once the user has asked for the release.
+   Never merge or PR it into `main`.
+
+Uploading publishes externally: the user's own request to release lite is the
+go-ahead; otherwise ask first. 0.1.189 and 0.1.190 (2026-12-08) were released
+this way.
