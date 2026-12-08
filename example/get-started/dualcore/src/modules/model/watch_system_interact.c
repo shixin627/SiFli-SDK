@@ -370,6 +370,14 @@ void motor_pattern_air_hint(void)
     motor_play_if_enabled(100, 4500, 1);
 }
 
+/* One full-duty pulse of a given length (µs). Strength is felt through the
+   length, not the duty (see motor_pattern_air_hint), so callers that want a
+   rising buzz send pulses that grow longer. */
+void motor_pattern_pulse_us(uint32_t period_us)
+{
+    motor_play_if_enabled(100, period_us, 1);
+}
+
 void motor_pattern_stop(void)
 {
     peripheral_provider.control_motor(false, NULL);

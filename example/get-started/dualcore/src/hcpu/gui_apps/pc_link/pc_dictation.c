@@ -34,6 +34,15 @@
 #include <rtdbg.h>
 
 #define DICT_POLL_MS 100
+/* Warm-up buzz: while the mic warms up (~0.4 s, nothing recorded yet) the
+   motor plays pulses that grow longer, telling the user to keep holding
+   (founder 2026-12-08). It stops the moment the mic is live or the finger
+   lifts. Length, not duty, is what the hand feels as strength. */
+#define DICT_RAMP_MS 60          /* one pulse per step */
+#define DICT_RAMP_FIRST_US 3000
+#define DICT_RAMP_STEP_US 2500
+#define DICT_RAMP_MAX_US 16000
+#define DICT_RAMP_LIMIT_MS 1500  /* the mic never came up: stop buzzing anyway */
 #define DICT_MAX_HOLD_MS 60000 /* a stuck finger never streams forever */
 #define DICT_FINAL_TIMEOUT_MS 10000
 #define DICT_MSG_MS 1500
@@ -47,6 +56,8 @@
 LV_IMG_DECLARE(icon_mic);
 extern void motor_pattern_tap(void);
 extern void motor_pattern_unlocked(void);
+extern void motor_pattern_pulse_us(uint32_t period_us);
+extern void motor_pattern_stop(void);
 
 typedef enum
 {
@@ -72,6 +83,9 @@ static lv_obj_t *s_label;
 static lv_obj_t *s_send;
 static lv_obj_t *s_cancel;
 static lv_timer_t *s_timer;
+static lv_timer_t *s_ramp;
+static uint32_t s_ramp_us; /* next pulse length; 0 = not ramping */
+static uint32_t s_ramp_tick;
 
 /* BLE task -> GUI */
 static char *s_rx_pending;
@@ -241,6 +255,7 @@ void pc_dictation_post_json(const uint8_t *json, uint16_t len)
 /* -------------------------------------------------------------------------- */
 
 static void panel_close(void);
+static void ramp_stop(void);
 
 static void dot_anim_cb(void *obj, int32_t v)
 {
@@ -398,6 +413,7 @@ static void panel_open(void)
 
 static void panel_close(void)
 {
+    ramp_stop();
     mic_off();
     if (s_dot)
         lv_anim_del(s_dot, dot_anim_cb);
@@ -465,6 +481,7 @@ static void finger_up(void)
     if (s_state != DICT_LISTEN)
         return;
     s_releasing = false;
+    ramp_stop();
     mic_off();
     if (!s_heard)
     {
@@ -538,6 +555,46 @@ static void timer_cb(lv_timer_t *t)
     }
 }
 
+static void ramp_stop(void)
+{
+    if (s_ramp)
+    {
+        lv_timer_del(s_ramp);
+        s_ramp = NULL;
+    }
+    if (s_ramp_us)
+    {
+        s_ramp_us = 0;
+        motor_pattern_stop(); /* cut a pulse still playing */
+    }
+}
+
+static void ramp_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (s_state != DICT_LISTEN || s_heard ||
+        lv_tick_elaps(s_ramp_tick) >= DICT_RAMP_LIMIT_MS)
+    {
+        ramp_stop();
+        return;
+    }
+    if (s_releasing)
+        return; /* finger off (maybe only vibration noise): hold the buzz */
+    motor_pattern_pulse_us(s_ramp_us);
+    if (s_ramp_us < DICT_RAMP_MAX_US)
+        s_ramp_us += DICT_RAMP_STEP_US;
+}
+
+static void ramp_start(void)
+{
+    ramp_stop();
+    s_ramp_us = DICT_RAMP_FIRST_US;
+    s_ramp_tick = lv_tick_get();
+    ramp_cb(NULL); /* first pulse now, as the press feedback */
+    if (s_ramp_us)
+        s_ramp = lv_timer_create(ramp_cb, DICT_RAMP_MS, NULL);
+}
+
 static void finger_down(void)
 {
     if (s_state == DICT_LISTEN)
@@ -564,13 +621,13 @@ static void finger_down(void)
        asks for it when it opens, but a hold can start before that (or from the
        desktop's dtest) — on the slow default most packets were dropped. */
     pc_link_request_pointer_link();
-    motor_pattern_tap();
     s_text[0] = '\0';
     panel_open();
     set_status("…");
     enter(DICT_LISTEN);
     s_releasing = false;
     mic_on();
+    ramp_start();
     if (s_timer == NULL)
         s_timer = lv_timer_create(timer_cb, DICT_POLL_MS, NULL);
     lv_timer_resume(s_timer);
@@ -603,6 +660,8 @@ static void btn_event_cb(lv_event_t *e)
         {
             s_releasing = true; /* timer_cb ends it after the grace */
             s_release_tick = lv_tick_get();
+            if (s_ramp_us)
+                motor_pattern_stop(); /* let go mid-warm-up: quiet at once */
         }
         break;
     default:
