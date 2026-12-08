@@ -582,6 +582,13 @@ static uint16_t s_adv_mid = ADV_INTERVAL_MID;
 static uint16_t s_adv_slow = ADV_INTERVAL_SLOW;
 static uint32_t s_adv_fast_window_ms = ADV_FAST_WINDOW_MS;
 static uint32_t s_adv_mid_total_ms = ADV_MID_TOTAL_MS;
+/* lite OS「配對電腦」期間:整段配對時間都維持 FAST + 滑鼠外觀,不走 backoff。
+   原本 10 s 後就降到 MID(1.2 s)且外觀換回一般 HID,電腦「新增裝置」清單很快就
+   看不到手錶,手錶卻還顯示「Stop Pairing」(founder 2026-12-08)。到期時間跟
+   pc_link.c 的 PC_PAIR_TIMEOUT_MS 一致;UI 沒在輪詢時也由 backoff 計時器自己收掉。 */
+#define PC_PAIR_ADV_MS (3UL * 60UL * 1000UL)
+static volatile bool s_pc_pairing;
+static rt_tick_t s_pc_pair_deadline;
 
 /* One GAP peripheral link. Advertising requests come from several threads,
    but only ble_app_entry rebuilds the controller activity. */
@@ -1406,6 +1413,22 @@ static void adv_backoff_timer_cb(void *param)
 {
     (void)param;
     rt_enter_critical();
+    if (s_pc_pairing)
+    {
+        rt_tick_t now = rt_tick_get();
+        if ((rt_int32_t)(s_pc_pair_deadline - now) > 0)
+        {
+            /* Still pairing (some other request re-armed the 10 s window): wait
+               out the rest of the pairing window at FAST. */
+            rt_tick_t left = s_pc_pair_deadline - now;
+            rt_timer_control(adv_backoff_timer, RT_TIMER_CTRL_SET_TIME, &left);
+            rt_timer_start(adv_backoff_timer);
+            rt_exit_critical();
+            return;
+        }
+        s_pc_pairing = false;
+        LOG_I("pc pairing window over: advertising backs off");
+    }
     if (!adv_link_slot_free())
     {
         rt_exit_critical();
@@ -1708,8 +1731,8 @@ static void ble_app_apply_adv_request(void)
         return;
     }
 
-    bool mouse_mode = adv_mouse_mode;
-    uint16_t adv_intv = s_adv_interval;
+    bool mouse_mode = adv_mouse_mode || s_pc_pairing;
+    uint16_t adv_intv = s_pc_pairing ? ADV_INTERVAL_FAST : s_adv_interval;
     adv_request_pending = false;
     adv_mouse_mode = false;
     rt_exit_critical();
@@ -2146,18 +2169,33 @@ void ble_app_second_link_allow(bool on)
     }
 }
 
-/* lite OS「配對電腦」:快速廣播(之後照 backoff 慢下來),HID 外觀 = 滑鼠。 */
+/* lite OS「配對電腦」:整段配對時間 FAST + 滑鼠外觀(見 s_pc_pairing),到期才 backoff。 */
 void ble_app_pc_pairing_start(void)
 {
     s_second_link_allowed = true;
+    s_pc_pair_deadline = rt_tick_get() + rt_tick_from_millisecond(PC_PAIR_ADV_MS);
+    s_pc_pairing = true;
     s_adv_interval = ADV_INTERVAL_FAST;
     ble_app_advertising_start(true, true);
+}
+
+/* 電腦已連上(配對自然結束):回到平常的廣播節奏。 */
+void ble_app_pc_pairing_done(void)
+{
+    if (!s_pc_pairing)
+        return;
+    s_pc_pairing = false;
+    adv_backoff_stop();
+    if (SkaiWatchSys.gap_conn_state == GAP_CONN_STATE_CONNECTED)
+        s_adv_interval = s_adv_slow;
+    ble_app_advertising_start(false, false);
 }
 
 /* 「停止配對」:收掉快速廣播的 backoff,回到 lite 平常的狀態 —— 手機連著 = 慢速廣播
    (電腦的重連照樣進得來,只是新電腦不容易搜到);手機也沒連 = 一般重連廣播。 */
 void ble_app_pc_pairing_stop(void)
 {
+    s_pc_pairing = false;
     adv_backoff_stop();
     if (SkaiWatchSys.gap_conn_state == GAP_CONN_STATE_CONNECTED)
         s_adv_interval = s_adv_slow;
