@@ -8296,6 +8296,11 @@ static void create_kbd_mic_section(lv_obj_t *parent)
                         LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(kbd_mic_section_mic_btn, kbd_mic_btn_event_cb,
                         LV_EVENT_PRESS_LOST, NULL);
+#ifdef APP_WATCH_LITE_OS
+    /* lite(founder 2026-12-08):語音輸入只走觸控板右緣的按住說話鈕(pc_dictation),
+       輸入畫面底下這顆麥克風移除。物件照建(其餘路徑都有 valid 防護)、永遠隱藏。 */
+    lv_obj_add_flag(kbd_mic_section_mic_btn, LV_OBJ_FLAG_HIDDEN);
+#endif
 
     kbd_mic_section_mic_img = lv_img_create(kbd_mic_section_mic_btn);
     lv_img_set_src(kbd_mic_section_mic_img, &micro_icon);
