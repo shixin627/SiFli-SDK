@@ -340,6 +340,9 @@ bool ble_hid_mouse_relay_route(void) { return false; }
 /* communicate_parse_skailink.c — owning TU excluded on PC */ void voice_ai_result_apply_pending(void) { }
 /* communicate_parse_skailink.c — owning TU excluded on PC */ void phone_tabs_apply_pending(void) { }
 /* ble_pc_link_svc.c (watch only) */ bool ble_pc_link_send(const char *json) { (void)json; return false; }
+/* ble_pc_link_svc.c (watch only) */ bool ble_pc_link_send_audio(const uint8_t *d, uint16_t n) { (void)d; (void)n; return false; }
+/* ble_pc_link_svc.c (watch only) */ uint16_t ble_pc_link_max_payload(void) { return 20; }
+/* ble_pc_link_svc.c (watch only) */ bool ble_pc_link_app_ready(void) { return false; }
 /* ble_hid.h */ void BLE_HID_Keyboard_Combo(uint8_t modifier, uint8_t key) { (void)modifier; (void)key; }
 /* ble_hid.h */ void BLE_HID_Keyboard_Key(uint8_t usage, bool down) { (void)usage; (void)down; }
 /* ble_hid.h */ void BLE_HID_Mouse_Move(int8_t dx, int8_t dy) { (void)dx; (void)dy; }

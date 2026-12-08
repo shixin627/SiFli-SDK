@@ -7831,6 +7831,11 @@ static void create_trackpad_mode_ui(lv_obj_t *parent)
     lv_obj_set_ext_click_area(kbd_side_btn, 8); /* 視覺 50,觸控補到 66 > 44pt 基線 */
     lv_obj_add_event_cb(kbd_side_btn, kbd_side_btn_event_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_flag(kbd_side_btn, LV_OBJ_FLAG_HIDDEN); /* 預設收起,有聚焦才浮現 */
+#ifdef APP_WATCH_LITE_OS
+    /* lite:右緣按住說話的麥克風鈕(pc_dictation.c,founder 2026-12-08)。lite 沒有
+       手機轉送的聚焦旗標,鍵盤鈕/手寫鈕永遠收著,這個位置留給它。 */
+    pc_dictation_btn_create(arc_parent);
+#endif
     {
         lv_obj_t *side_img = lv_img_create(kbd_side_btn);
         lv_img_set_src(side_img, &keyboard_icon);
@@ -13290,6 +13295,10 @@ static void bar_ai_sync_timer_cb(lv_timer_t *t)
                 lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
         }
     }
+#ifdef APP_WATCH_LITE_OS
+    pc_dictation_btn_sync((current_hid_mode == HID_MODE_TRACKPAD) && !engaged && !tap_grace &&
+                          !lift && !s_hw_view_active);
+#endif
     dev_offline_overlay_sync(); /* active 設備斷線=灰版+「斷線」(順路 poll) */
 #ifdef BSP_USING_PC_SIMULATOR
     if (s_hw_probe_req)
@@ -13948,6 +13957,9 @@ void hid_mouse_destroy(void)
     kbd_exit_btn = NULL; /* 物件隨 bg 子樹拆除,清 stale 引用 */
     kbd_side_btn = NULL;
     hw_side_btn = NULL;
+#ifdef APP_WATCH_LITE_OS
+    pc_dictation_btn_destroy();
+#endif
     kbd_top_pull = NULL;
     s_kbd_cand_row = NULL;
     s_kbd_py_lbl = NULL;

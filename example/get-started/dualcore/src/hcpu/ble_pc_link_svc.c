@@ -26,7 +26,13 @@
  *          ({"name","os":"win"|"mac","t":[[title,app],…]}), in chunks:
  *          byte 0 = flags (bit0 first chunk, bit1 last chunk), then UTF-8 bytes.
  *   NOTIFY …-1200-… watch→desktop: {"req":1} = page opened, send a list;
- *          {"pick":<row>} = the wearer tapped that row.
+ *          {"pick":<row>} = the wearer tapped that row;
+ *          {"dict":1|0|2|3} = dictation hold / release / type it / cancel
+ *          (pc_dictation.c). The desktop answers with {"dt":"text","fin":0|1}
+ *          (or {"dt":"","err":"why"}) on the WRITE characteristic.
+ *   NOTIFY …-1300-… watch→desktop: dictation audio while the mic is held —
+ *          [seq][prev lo][prev hi][step idx] + IMA ADPCM nibbles (16 kHz mono,
+ *          low nibble first), each packet self-contained (pc_dictation.c).
  * Its own service (not the phone's): subscribing the phone service marks the
  * phone as connected, which the computer must never do.
  * GUIDs (as Windows/Android print them): service 00004350-0000-1000-454c-42494c464953,
@@ -45,6 +51,9 @@ enum pc_link_att_list
     PC_LINK_NTF_CHAR,
     PC_LINK_NTF_VALUE,
     PC_LINK_NTF_CCCD,
+    PC_LINK_AUD_CHAR,
+    PC_LINK_AUD_VALUE,
+    PC_LINK_AUD_CCCD,
     PC_LINK_ATT_NB
 };
 
@@ -62,11 +71,22 @@ static struct attm_desc_128 pc_link_att_db[] = {
                            PC_LINK_CHAR_MAX_LEN},
     [PC_LINK_NTF_CCCD] = {SERIAL_UUID_16(ATT_DESC_CLIENT_CHAR_CFG),
                           PERM(RD, ENABLE) | PERM(WRITE_REQ, ENABLE), PERM(RI, ENABLE), 2},
+    [PC_LINK_AUD_CHAR] = {SERIAL_UUID_16(ATT_DECL_CHARACTERISTIC), PERM(RD, ENABLE), 0, 0},
+    [PC_LINK_AUD_VALUE] = {PC_LINK_UUID(0x13),
+                           PERM(RD, ENABLE) | PERM(NTF, ENABLE),
+                           PERM(UUID_LEN, UUID_128) | PERM(RI, ENABLE),
+                           PC_LINK_CHAR_MAX_LEN},
+    [PC_LINK_AUD_CCCD] = {SERIAL_UUID_16(ATT_DESC_CLIENT_CHAR_CFG),
+                          PERM(RD, ENABLE) | PERM(WRITE_REQ, ENABLE), PERM(RI, ENABLE), 2},
 };
 
 static uint8_t g_pc_link_svc_uuid[ATT_UUID_128_LEN] = PC_LINK_UUID(0x10);
 static sibles_hdl g_pc_link_hdl;
 static volatile uint8_t s_pc_link_conn = 0xFF; /* the connection that subscribed */
+static volatile bool s_pc_link_audio_on;       /* the app subscribed to the audio char */
+static volatile uint16_t s_pc_link_mtu = 23;   /* that connection's ATT MTU */
+static uint8_t s_mtu_conn = 0xFF;              /* last MTU exchange (may precede the CCCD) */
+static uint16_t s_mtu_value = 23;
 static uint8_t *s_pc_link_buf;
 static uint16_t s_pc_link_len;
 
@@ -100,7 +120,11 @@ static void pc_link_rx_chunk(const uint8_t *data, uint16_t len)
     s_pc_link_len += n;
     if (flags & 0x02)
     {
-        pc_link_post_tasks_json(s_pc_link_buf, s_pc_link_len);
+        /* Dictation text ({"dt":…}) vs the window list ({"name":…}). */
+        if (s_pc_link_len >= 5 && rt_memcmp(s_pc_link_buf, "{\"dt\"", 5) == 0)
+            pc_dictation_post_json(s_pc_link_buf, s_pc_link_len);
+        else
+            pc_link_post_tasks_json(s_pc_link_buf, s_pc_link_len);
         s_pc_link_len = 0;
     }
 }
@@ -116,9 +140,18 @@ static uint8_t pc_link_set_cbk(uint8_t conn_idx, sibles_set_cbk_t *para)
     {
         bool on = para->len >= 1 && (para->value[0] & 0x01);
         s_pc_link_conn = on ? conn_idx : 0xFF;
-        LOG_I("pc-link: desktop app %s (conn %d)", on ? "subscribed" : "unsubscribed", conn_idx);
+        if (on)
+            s_pc_link_mtu = (conn_idx == s_mtu_conn) ? s_mtu_value : 23;
+        else
+            s_pc_link_audio_on = false;
+        LOG_I("pc-link: desktop app %s (conn %d, mtu %d)", on ? "subscribed" : "unsubscribed",
+              conn_idx, s_pc_link_mtu);
         break;
     }
+    case PC_LINK_AUD_CCCD:
+        s_pc_link_audio_on = para->len >= 1 && (para->value[0] & 0x01);
+        LOG_I("pc-link: audio %s (conn %d)", s_pc_link_audio_on ? "on" : "off", conn_idx);
+        break;
     default:
         break;
     }
@@ -222,6 +255,36 @@ bool ble_pc_link_send(const char *json)
     int ret = sibles_write_value(conn, &value);
     LOG_I("pc-link -> %s (%d)", json, ret);
     return ret == value.len;
+}
+
+/* Audio thread: one dictation audio packet. False when the app has not
+   subscribed to the audio characteristic or the BLE TX queue is full. */
+bool ble_pc_link_send_audio(const uint8_t *data, uint16_t len)
+{
+    uint8_t conn = s_pc_link_conn;
+    if (!g_pc_link_hdl || conn == 0xFF || !s_pc_link_audio_on || data == NULL)
+        return false;
+    sibles_value_t value;
+    value.hdl = g_pc_link_hdl;
+    value.idx = PC_LINK_AUD_VALUE;
+    value.len = len;
+    value.value = (uint8_t *)data;
+    return sibles_write_value(conn, &value) == len;
+}
+
+/* Largest notification the desktop app's link carries (ATT MTU - 3). */
+uint16_t ble_pc_link_max_payload(void)
+{
+    uint16_t mtu = s_pc_link_mtu;
+    if (mtu > PC_LINK_CHAR_MAX_LEN + 3)
+        mtu = PC_LINK_CHAR_MAX_LEN + 3;
+    return mtu < 23 ? 20 : (uint16_t)(mtu - 3);
+}
+
+/* The desktop app is listening (it can transcribe). Any thread. */
+bool ble_pc_link_app_ready(void)
+{
+    return s_pc_link_conn != 0xFF && s_pc_link_audio_on;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -338,6 +401,15 @@ static int ble_pc_link_svc_event_handler(uint16_t event_id, uint8_t *data, uint1
     case SIBLES_SEARCH_SVC_RSP:
         dis_on_search_rsp((sibles_svc_search_rsp_t *)data);
         break;
+    case SIBLES_MTU_EXCHANGE_IND:
+    {
+        sibles_mtu_exchange_ind_t *ind = (sibles_mtu_exchange_ind_t *)data;
+        s_mtu_conn = ind->conn_idx;
+        s_mtu_value = ind->mtu;
+        if (ind->conn_idx == s_pc_link_conn)
+            s_pc_link_mtu = ind->mtu;
+        break;
+    }
     case BLE_GAP_ENCRYPT_IND:
     {
         dis_start(((ble_gap_encrypt_ind_t *)data)->conn_idx);
@@ -365,8 +437,13 @@ static int ble_pc_link_svc_event_handler(uint16_t event_id, uint8_t *data, uint1
         if (ind->conn_idx == s_dis.conn)
             dis_done();
         pc_link_set_peer_os(ind->conn_idx, PC_OS_WINDOWS);
+        if (ind->conn_idx == s_mtu_conn)
+            s_mtu_conn = 0xFF;
         if (ind->conn_idx == s_pc_link_conn)
+        {
             s_pc_link_conn = 0xFF; /* the desktop app's link is gone */
+            s_pc_link_audio_on = false;
+        }
         break;
     }
     default:

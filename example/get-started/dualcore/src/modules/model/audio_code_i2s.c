@@ -986,6 +986,21 @@ void audio_transfer_entry(void *parameter)
                         }
                     }
 
+#ifdef APP_WATCH_LITE_OS
+                    /* Lite OS dictation to the computer (pc_dictation.c): every
+                       frame while the mic button is held goes to the desktop
+                       app — no VAD gate (clipped word onsets hurt ASR more than
+                       a little silence costs), no phone. */
+                    extern bool pc_dictation_streaming(void);
+                    extern void pc_dictation_audio_feed(const uint8_t *pcm, uint32_t bytes);
+                    if (pc_dictation_streaming())
+                    {
+                        getlen = rt_ringbuffer_get(&audprc_ringbuffer,
+                                                   audio_input_buf, RINGBUFFER_SIZE);
+                        pc_dictation_audio_feed(audio_input_buf, getlen);
+                    }
+                    else
+#endif
                     if (voice_provider.vad_inst &&
                         app_voice_get_voice2text_status())
                     {

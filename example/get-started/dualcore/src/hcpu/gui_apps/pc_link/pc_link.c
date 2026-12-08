@@ -549,7 +549,10 @@ void pc_link_apply_pending_tasks(void)
     rt_hw_interrupt_enable(level);
     if (buf == NULL)
         return;
-    pc_link_set_tasks_json(buf);
+    if (strncmp(buf, "{\"dtest\"", 8) == 0)
+        pc_dictation_test_json(buf); /* desktop-driven dictation test (pc_dictation.c) */
+    else
+        pc_link_set_tasks_json(buf);
     rt_free(buf);
 }
 

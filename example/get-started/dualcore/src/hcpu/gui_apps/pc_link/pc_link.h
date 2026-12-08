@@ -106,6 +106,28 @@ void pc_link_set_tasks_listener(void (*cb)(void));
 /* ---- transport (hcpu/ble_pc_link_svc.c; PC sim: pc_link_stubs.c) -------- */
 /** One JSON message to the desktop app; false when no app is subscribed. */
 bool ble_pc_link_send(const char *json);
+/** Audio thread: one dictation audio packet (audio characteristic). */
+bool ble_pc_link_send_audio(const uint8_t *data, uint16_t len);
+/** Largest notification payload the desktop app's link carries. */
+uint16_t ble_pc_link_max_payload(void);
+/** The desktop app is subscribed, audio included (it can take dictation). */
+bool ble_pc_link_app_ready(void);
+
+/* ---- dictation (pc_dictation.c) ------------------------------------------ */
+/** BLE task: a {"dt":…} message from the desktop app. */
+void pc_dictation_post_json(const uint8_t *json, uint16_t len);
+/** The touchpad's hold-to-talk mic button (hid_mouse builds the mouse layer). */
+void pc_dictation_btn_create(lv_obj_t *parent);
+void pc_dictation_btn_destroy(void);
+/** 40 ms poll: show the button when nothing covers the touchpad and the desktop
+    app can take dictation. */
+void pc_dictation_btn_sync(bool touchpad_clear);
+/** Recording, transcribing or showing a result: the touchpad must stay up. */
+bool pc_dictation_busy(void);
+/** GUI thread: {"dtest":1|0|2|3} from the desktop app — the same hold / release /
+    type it / cancel the button and pills do, so the whole path can be driven
+    from the computer without a finger (diagnostics). */
+void pc_dictation_test_json(const char *json);
 
 /* ---- UI (pc_touchpad.c / pc_tasks_page.c) -------------------------------- */
 /** Build the (hidden) "not connected" hint inside the watch-face screen. */

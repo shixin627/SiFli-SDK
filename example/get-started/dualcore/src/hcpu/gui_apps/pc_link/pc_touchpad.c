@@ -262,8 +262,11 @@ static void timer_cb(lv_timer_t *t)
 
     if (s_mouse_on)
     {
+        /* A dictation in flight (pc_dictation.c) holds the touchpad up: the
+           wearer is reading the text, not touching. */
         if (!lv_top_panel_mouse_mode() || !pc_link_connected() ||
-            lv_disp_get_inactive_time(NULL) >= (uint32_t)watch_input_prefs_get()->idle_s * 1000u)
+            (!pc_dictation_busy() &&
+             lv_disp_get_inactive_time(NULL) >= (uint32_t)watch_input_prefs_get()->idle_s * 1000u))
         {
             mouse_exit();
         }
