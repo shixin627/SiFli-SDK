@@ -326,18 +326,11 @@ static void page_refresh_ex(bool keep)
 
     bool connected = pc_link_connected();
     s_drawn_connected = connected;
-    int n = connected ? pc_link_task_count() : 0;
-    if (n > PC_TASKS_MAX)
-        n = PC_TASKS_MAX;
-    {
-        const char *name = pc_link_name();
-        lv_label_set_text(s_header, connected && name && name[0] ? name : "");
-        /* The pill has a fixed width: no text = no empty dark bar. */
-        if (connected && name && name[0])
-            lv_obj_clear_flag(s_header, LV_OBJ_FLAG_HIDDEN);
-        else
-            lv_obj_add_flag(s_header, LV_OBJ_FLAG_HIDDEN);
-    }
+    /* founder 2026-12-08:視窗清單「很礙眼」,不再畫。這頁的生命週期照舊 —— 錶盤上滑
+       到這頁 = 電腦開多工畫面 + 觸控板起來,觸控板收起 = 關多工畫面(on_enter /
+       on_leave);只是頁上不放滾輪與標題,手指直接在觸控板上點電腦多工畫面裡的視窗。 */
+    int n = 0;
+    lv_obj_add_flag(s_header, LV_OBJ_FLAG_HIDDEN);
 
     if (n == 0)
     {
