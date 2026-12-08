@@ -12960,6 +12960,7 @@ static void appsw_show_sel(void)
 /* 鎖定方向:0 = 還沒過 slop、1 = 左右(app 切換器)、2 = 往上(拉出電腦視窗清單)。 */
 static lv_point_t s_appsw_start;
 #define APPSW_PULL_SLOP_PX 12
+#define APPSW_MT_PULL_PX   60 /* 上拉放開時離起點至少這麼遠才開/關多工 */
 
 static void lite_appsw_cb(lv_event_t *e)
 {
@@ -12987,9 +12988,10 @@ static void lite_appsw_cb(lv_event_t *e)
         {
             if (-dy > APPSW_PULL_SLOP_PX && -dy > LV_ABS(dx))
             {
-                /* 往上拉:原本拉出電腦視窗清單(founder 2026-12-05),2026-12-08 founder
-                   「很礙眼」拿掉。這一拉仍鎖成 axis 2 = 什麼都不做,只為了吃掉放開後
-                   那顆 CLICKED —— 不然上拉放開會被當成 tap 開鍵盤。 */
+                /* 往上拉 = 電腦多工畫面(Task View / Mission Control)開/關。原本還會
+                   拉出手錶上的視窗清單,2026-12-08 founder「很礙眼」拿掉清單,多工照舊
+                   (放開時判距離,見 RELEASED)。鎖成 axis 2 也吃掉放開後那顆 CLICKED,
+                   免得上拉被當成 tap 開鍵盤。 */
                 s_appsw_axis = 2;
                 s_devbar_dragging = true; /* 吃掉 CLICKED */
             }
@@ -13036,6 +13038,19 @@ static void lite_appsw_cb(lv_event_t *e)
             s_appsw_axis = 0;
             pc_link_app_switch_end();
             devbar_update_name();
+        }
+        else if (s_appsw_axis == 2 && indev && code == LV_EVENT_RELEASED)
+        {
+            lv_point_t p;
+            lv_indev_get_point(indev, &p);
+            if (s_appsw_start.y - p.y >= APPSW_MT_PULL_PX)
+            {
+                /* 再拉一次 = 收掉(電腦那邊已被點掉的話 pc_link 知道,不重送 Esc)。 */
+                if (pc_link_multitask_open())
+                    pc_link_multitask_exit();
+                else
+                    pc_link_multitask_enter();
+            }
         }
         s_appsw_axis = 0;
     }
@@ -13210,8 +13225,14 @@ bool hid_mouse_owns_active_target(void)
    鍵盤 UI 佔著 heap,隱藏中的共享清單不准重建(2026-08-15 真機 sys memory full)。 */
 bool hid_mouse_keyboard_mode_active(void)
 {
+#ifdef APP_WATCH_LITE_OS
+    /* lite:觸控板由 pc_touchpad 經 lv_top_panel 叫出,不走 app_control 的滑鼠旗標;
+       呼叫端(pc_touchpad 閒置判斷)自己已先確認滑鼠層開著。 */
+    return current_hid_mode == HID_MODE_KEYBOARD;
+#else
     extern bool app_control_get_mouse_mode(void);
     return app_control_get_mouse_mode() && current_hid_mode == HID_MODE_KEYBOARD;
+#endif
 }
 
 /* 自有底部 bar(trackpad_mic_btn,只放 skaibar 圖)的隱藏邏輯：instruction_list 浮層 bar/

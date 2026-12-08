@@ -156,6 +156,8 @@ void pc_tasks_overlay_open(void);
 void pc_link_pointer_pressed(void);
 /** The computer's multitask view closed itself (a click picked a window). */
 bool pc_link_multitask_dismissed(void);
+/** The computer's multitask view is open (entered, not yet left or picked). */
+bool pc_link_multitask_open(void);
 
 /* Touchpad -> computer cursor latency bench (tp_bench.c). 1 = a bench build: a
    diagnostic GATT service (ble_pc_link_svc.c) lets the computer read the watch's

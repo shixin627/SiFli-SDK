@@ -444,6 +444,11 @@ bool pc_link_multitask_dismissed(void)
     return s_mt_open && s_mt_picked;
 }
 
+bool pc_link_multitask_open(void)
+{
+    return s_mt_open && !s_mt_picked;
+}
+
 void pc_link_multitask_exit(void)
 {
     if (!s_mt_open)

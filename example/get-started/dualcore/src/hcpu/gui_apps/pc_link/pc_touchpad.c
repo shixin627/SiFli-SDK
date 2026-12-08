@@ -213,6 +213,7 @@ static void mouse_exit(void)
         return;
     s_mouse_on = false;
     pc_tasks_overlay_close(false);
+    pc_link_multitask_exit();      /* a bar pull-up opened it without the list */
     hid_mouse_lite_appsw_cancel(); /* never leave Alt/Cmd held on the computer */
     if (lv_top_panel_mouse_mode())
     {
@@ -263,9 +264,12 @@ static void timer_cb(lv_timer_t *t)
     if (s_mouse_on)
     {
         /* A dictation in flight (pc_dictation.c) holds the touchpad up: the
-           wearer is reading the text, not touching. */
+           wearer is reading the text, not touching. So does the keyboard
+           (founder 2026-12-08): pausing to think mid-sentence must not drop
+           it — it is left by pulling the input bar down. */
+        extern bool hid_mouse_keyboard_mode_active(void);
         if (!lv_top_panel_mouse_mode() || !pc_link_connected() ||
-            (!pc_dictation_busy() &&
+            (!pc_dictation_busy() && !hid_mouse_keyboard_mode_active() &&
              lv_disp_get_inactive_time(NULL) >= (uint32_t)watch_input_prefs_get()->idle_s * 1000u))
         {
             mouse_exit();
