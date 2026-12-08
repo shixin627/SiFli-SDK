@@ -11736,6 +11736,11 @@ static void bottom_logo_long_press_cb(lv_event_t *e)
         return;
     if (current_hid_mode == HID_MODE_KEYBOARD)
         return;
+#ifdef APP_WATCH_LITE_OS
+    /* lite:語音輸入是右緣麥克風鈕(pc_dictation),bar 長按不再開語音框;放開後的
+       CLICKED 照樣走 bottom_logo_cb → 鍵盤。 */
+    return;
+#endif
     if (mouse_open_device_search(true)) /* 長按=直接進語音輸入 */
         s_logo_lp_consumed = true;
 }
@@ -11762,6 +11767,16 @@ static void bottom_logo_cb(lv_event_t *e)
         s_logo_lp_consumed = false; /* 長按同一次按壓的放開,不再疊一次 tap 行為 */
         return;
     }
+#ifdef APP_WATCH_LITE_OS
+    /* lite(founder 2026-12-08):右緣已經是按住說話的麥克風(pc_dictation),bar 點擊
+       不再開語音辨識框/抽屜,直接進輸入站並在進場動畫落地後切到鍵盤輪盤
+       (同抽屜地球鍵的 s_kbd_pending_wheel 路徑,見 kbd_enter_slide_done)。 */
+    s_kbd_pending_wheel = true;
+    mouse_open_input_station(false);
+    if (current_hid_mode != HID_MODE_KEYBOARD)
+        s_kbd_pending_wheel = false; /* 進站被拒:別讓旗標留到下一次 */
+    return;
+#endif
     /* founder 2026-08-17:**一律**開 session/搜尋抽屜 —— 不再看 0x17 聚焦旗標分流。
        「打字給電腦聚焦中的那個輸入框」整條移到觸控板右緣新的鍵盤鈕(kbd_side_btn),
        語意才乾淨:bar = 找東西、右緣鍵盤鈕 = 打字。抽屜自己的底部三鍵列裡就有麥克風
