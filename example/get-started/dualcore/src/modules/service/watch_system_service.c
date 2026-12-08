@@ -482,7 +482,11 @@ static int32_t watch_sys_service_msg_handler(datas_handle_t service,
 
         case PpgSensorPowerManage:
         {
-            if (!battery_get_charge_state()->is_plugged)
+            /* The charger gate only refuses powering the LED ON (off-wrist by
+               contract). Power-DOWN always goes through: gating it too left a
+               PPG lit since boot burning on the charger through every
+               standby (lite has no wear verdict to put it out). */
+            if (msg->body[1] == 0 || !battery_get_charge_state()->is_plugged)
             {
                 hr_set_power(msg->body[1]);
             }

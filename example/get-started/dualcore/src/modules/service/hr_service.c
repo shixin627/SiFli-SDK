@@ -2719,6 +2719,12 @@ int hr_service_register(void)
     hr_service_env.env.today = mktime(&today);
 
     hr_service_env.is_ready = RT_TRUE;
+    /* rt_device_open() above powers the sensor (the RT-Thread sensor framework
+       sets RT_SENSOR_POWER_NORMAL on open -> GH3018 HRV, LED lit) with nobody
+       reading it. Put it out: every consumer powers it itself (subscribe,
+       factory test, bg_hr burst, wear-detect probe). Lite has no wear verdict
+       to do this, so the LED stayed lit from boot -- for good on the charger. */
+    hr_set_power(0);
     // peripheral_provider.hr_set_power = hr_set_power;
 #ifndef SOC_BF0_HCPU
 #ifdef BSP_USING_BG_HR
