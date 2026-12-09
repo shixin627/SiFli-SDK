@@ -76,6 +76,10 @@ static lv_obj_t *mbox;
 static lv_obj_t *sleep_wake_overlay = NULL;
 static volatile bool sleep_fade_done = false;
 static volatile bool sleep_fading_out = false;
+/* Set by the touch thread (tpread), consumed by the GUI loop. tpread must
+   not touch LVGL: it races lv_timer_handler and its 4 KB stack can't hold
+   lv_obj_del's layout recursion (12-03 HardFault STKOF in tpread). */
+static volatile bool sleep_fade_cancel_req = false;
 
 /* Sleep-to-watch-face reset (founder 2026-08-06): a short sleep is a glance
  * interruption — the user wants their page back. A LONG sleep means they walked
@@ -886,14 +890,19 @@ static void on_touch_gesture(touch_gesture_t gesture, uint16_t x, uint16_t y)
     case TOUCH_GESTURE_PRESSED:
         LOG_D("Touch pressed at (%d, %d)", x, y);
 #ifdef BSP_USING_PM
-        cancel_sleep_fade_out_if_active();
+        if (sleep_fading_out)
+        {
+            sleep_fade_cancel_req = true;
+        }
 #endif
         break;
     case TOUCH_GESTURE_QUICK_CLICK:
         LOG_D("Quick click at (%d, %d)", x, y);
 #ifdef BSP_USING_MODEL_WATCH_SYS_INTERACT
-        // Handle quick click wakeup if needed
-        if (!gui_is_active())
+        // Handle quick click wakeup if needed. During the sleep fade-out the
+        // PRESSED above already queued the cancel for the GUI loop; waking
+        // here too would race it (and run the RESUME handler on tpread).
+        if (!gui_is_active() && !sleep_fading_out && !sleep_fade_cancel_req)
         {
             gui_pm_fsm(GUI_PM_ACTION_BUTTON_CLICKED);
             peripheral_provider.hcpu_resume();
@@ -1093,6 +1102,11 @@ void app_watch_entry(void *parameter)
         loop_iter++;
 
 #ifdef BSP_USING_PM
+        if (sleep_fade_cancel_req)
+        {
+            sleep_fade_cancel_req = false;
+            cancel_sleep_fade_out_if_active();
+        }
         if (gui_is_force_close())
         {
             if (sleep_fade_done && lv_refreshing_done())
