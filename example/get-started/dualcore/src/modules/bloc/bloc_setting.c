@@ -291,6 +291,20 @@ static void set_screen_time(uint8_t time)
     }
 }
 
+#if defined(RT_USING_FINSH) && !kReleaseMode
+/* screen_time [5-60|255] -- same path as the Settings slider (saved to prefs);
+   255 = never sleep. For a bench watch whose touch can't reach Settings. */
+static void screen_time(int argc, char **argv)
+{
+    if (argc > 1)
+    {
+        set_screen_time((uint8_t)atoi(argv[1]));
+    }
+    rt_kprintf("screen_time=%d\n", SkaiWatchSys.oled_display_time);
+}
+MSH_CMD_EXPORT(screen_time, screen_time [5-60|255] - screen timeout s; 255 = never);
+#endif
+
 /* Power management functions ------------------------------------------------*/
 
 /**

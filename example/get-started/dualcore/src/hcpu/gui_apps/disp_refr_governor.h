@@ -74,7 +74,7 @@ void disp_gov_notify_operate(void);
 /** Screen turned ON / woke (raise-wrist or wake-tap). Resets the session
  *  latch and arms a short debounce so the wake-causing touch does NOT count
  *  as an operate input — a wake glance stays at 1 Hz. */
-void disp_gov_notify_screen_on(void);
+void disp_gov_notify_screen_on(bool paint_now);
 
 /** Screen turned OFF. Resets the session latch. */
 void disp_gov_notify_screen_off(void);
@@ -107,7 +107,7 @@ static inline bool disp_gov_indev_throttle_enabled(void) { return false; }
 static inline void disp_gov_set_dvfs(bool en) { (void)en; }
 static inline bool disp_gov_dvfs_enabled(void) { return false; }
 static inline void disp_gov_notify_operate(void) {}
-static inline void disp_gov_notify_screen_on(void) {}
+static inline void disp_gov_notify_screen_on(bool paint_now) { (void)paint_now; }
 static inline void disp_gov_notify_screen_off(void) {}
 static inline bool disp_gov_notify_touch_press(void) { return false; }
 

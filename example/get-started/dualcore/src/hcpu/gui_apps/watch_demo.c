@@ -6,6 +6,7 @@
 /*********************
  *      INCLUDES
  *********************/
+#include <stdlib.h>
 #include "littlevgl2rtt.h"
 #include "lvsf.h"
 #include "lv_ext_resource_manager.h"
@@ -689,12 +690,24 @@ static void sleep_fade_out_ready_cb(lv_anim_t *a)
     lv_timer_enable(false);
 }
 
+/* Bench test hook: stretch the 150 ms sleep fade so a hand can tap inside it. */
+static uint32_t sleep_fade_ms = 150;
+#if defined(RT_USING_FINSH)
+static void fade_ms(int argc, char **argv)
+{
+    if (argc > 1) sleep_fade_ms = (uint32_t)atoi(argv[1]);
+    rt_kprintf("fade_ms=%u\n", (unsigned)sleep_fade_ms);
+}
+MSH_CMD_EXPORT(fade_ms, fade_ms [ms] - sleep fade-out length (bench test));
+#endif
+
 static void cancel_sleep_fade_out_if_active(void)
 {
     if (!sleep_fading_out || !sleep_wake_overlay)
     {
         return;
     }
+    LOG_W("[wake] touch during sleep fade -> cancelled");
     sleep_fading_out = false;
     lv_anim_del(sleep_wake_overlay, NULL);
     lv_obj_del(sleep_wake_overlay);
@@ -733,7 +746,7 @@ static void start_sleep_fade_out(void)
     lv_anim_init(&a);
     lv_anim_set_var(&a, sleep_wake_overlay);
     lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_COVER);
-    lv_anim_set_time(&a, 150);
+    lv_anim_set_time(&a, sleep_fade_ms);
     lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)opa_anim);
     lv_anim_set_ready_cb(&a, sleep_fade_out_ready_cb);
     lv_anim_start(&a);
@@ -797,10 +810,43 @@ static void reset_ui_to_watchface(void)
 }
 #endif /* SLEEP_RESET_TO_HOME_MS */
 
-static void pm_event_handler(gui_pm_event_type_t event)
+/* LVGL side of screen on/off. gui_pm_fsm() runs pm_event_handler on whoever
+   called it -- BLE RX (notification wake), alarm, button, gesture, touch --
+   and those used to run these LVGL calls directly, racing lv_timer_handler
+   on the GUI thread (torn governor state, stuck screens, WDT resets). Now
+   only the GUI thread runs them: inline when the handler is already on it,
+   otherwise the GUI loop catches up with gui_is_active() (<= one 16 ms
+   timer tick) -- or, after a real sleep, right where gui_suspend() returns.
+   The FSM state, not the event, is the truth, so a suspend+resume that both
+   land before the GUI thread looks simply cancel out. */
+static bool ui_screen_on = true; /* GUI thread only */
+
+static void ui_apply_screen(bool on, bool paint_now)
 {
     extern void dial_header_on_suspend(void);
     extern void dial_header_on_resume(void);
+
+    if (on == ui_screen_on)
+    {
+        return;
+    }
+    ui_screen_on = on;
+    if (on)
+    {
+        lv_timer_enable(true);
+        dial_header_on_resume();
+        disp_gov_notify_screen_on(paint_now);
+    }
+    else
+    {
+        dial_header_on_suspend();
+        start_sleep_fade_out();
+        disp_gov_notify_screen_off();
+    }
+}
+
+static void pm_event_handler(gui_pm_event_type_t event)
+{
     switch (event)
     {
     case GUI_PM_EVT_SUSPEND:
@@ -815,19 +861,20 @@ static void pm_event_handler(gui_pm_event_type_t event)
          * this is the last point that still runs on every sleep entry —
          * button-click and inactivity alike. */
         sleep_enter_ms = rt_tick_get_millisecond();
-        dial_header_on_suspend();
-        start_sleep_fade_out();
         /* BLE: screen off → drop the link to SLOW idle for standby power.
            Covers every sleep path (button-click or inactivity), since the FSM
            fires SUSPEND here regardless of which action triggered it. */
         watch_system_ble_on_screen(false);
-        /* Governor: screen going off — clear the session latch. */
-        disp_gov_notify_screen_off();
         /* Arm wake-up touch suppression. Stays set through the fade-out
          * animation (LVGL still running, would otherwise let touches
          * trigger widgets) and the entire sleep period. RESUME's
          * set_window() takes over once the device wakes. */
         lv_touch_arm_wake_suppression();
+        /* Fade-out, dial header timer, governor: LVGL, GUI thread only. */
+        if (is_on_lvgl_thread())
+        {
+            ui_apply_screen(false, false);
+        }
         break;
     }
     case GUI_PM_EVT_RESUME:
@@ -837,17 +884,11 @@ static void pm_event_handler(gui_pm_event_type_t event)
            thread (watch_system_wakeup -> gui_pm_fsm), racing the GUI thread
            just released from gui_suspend(). */
         LOG_I("[GOV-DIAG] RESUME handler thr=%s", rt_thread_self()->name);
-        lv_timer_enable(true);
-        dial_header_on_resume();
         /* BLE: screen on → raise the link to MEDIUM (responsive idle) so
            notifications / SKAI_LINK don't crawl at SLOW's ~1.2 s latency while
            the user is looking at the watch. Every wake path funnels through
            this RESUME, so hooking here (not each wake caller) covers them all. */
         watch_system_ble_on_screen(true);
-        /* Governor: screen woke — reset latch + arm wake debounce so a
-         * wake-glance lands on home at 1 Hz and the wake-causing touch is
-         * not counted as an operate input. */
-        disp_gov_notify_screen_on();
         /* Hand off from the SUSPEND-time `armed` flag to a time window
          * that covers the post-wake event burst from the touch chip.
          * The chip is repowered after this handler runs (open_display in
@@ -856,6 +897,12 @@ static void pm_event_handler(gui_pm_event_type_t event)
          * for the replay to drain, short enough that the user's next
          * intentional tap goes through. */
         lv_touch_set_wake_suppress_window(250);
+        /* lv timers back on, dial header timer, governor (resets latch + arms
+         * the wake debounce so a wake glance stays at 1 Hz): GUI thread only. */
+        if (is_on_lvgl_thread())
+        {
+            ui_apply_screen(true, true);
+        }
         break;
     }
     case GUI_PM_EVT_SHUTDOWN:
@@ -1102,6 +1149,10 @@ void app_watch_entry(void *parameter)
         loop_iter++;
 
 #ifdef BSP_USING_PM
+        if (gui_is_active() != ui_screen_on)
+        {
+            ui_apply_screen(gui_is_active(), false);
+        }
         if (sleep_fade_cancel_req)
         {
             sleep_fade_cancel_req = false;
@@ -1114,6 +1165,10 @@ void app_watch_entry(void *parameter)
                 sleep_fade_done = false;
                 LOG_I("no input:%d", lv_disp_get_inactive_time(NULL));
                 gui_suspend();
+                /* Woken: the RESUME handler may still be running on the waking
+                   thread, so don't wait for it -- bring the LVGL side up here,
+                   before the first frame. No paint: the overlay is still up. */
+                ui_apply_screen(true, false);
                 /* [wake] marks are W-level so a release build keeps them in the
                    log ring: together they time every stage of a wake, which is
                    the only way to see where a "buzzed, screen lit 3 s later"

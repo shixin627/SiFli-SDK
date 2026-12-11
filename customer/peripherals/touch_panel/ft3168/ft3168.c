@@ -117,7 +117,11 @@ static rt_err_t read_regs(rt_uint8_t reg, rt_uint8_t len, rt_uint8_t *buf)
     msgs[1].buf = buf;          /* Read data pointer */
     msgs[1].len = len;          /* Number of bytes read */
 
-    if (rt_i2c_transfer(ft_bus, msgs, 2) == 2)
+    /* One retry: on a bus error drv_i2c has already reset the controller and
+       clocked the bus free, so a single NAK/arbitration glitch (12-07 field
+       log: ~24 per minute on one wear) no longer turns into a fake event. */
+    if (rt_i2c_transfer(ft_bus, msgs, 2) == 2 ||
+            rt_i2c_transfer(ft_bus, msgs, 2) == 2)
     {
         res = RT_EOK;
     }
@@ -127,6 +131,11 @@ static rt_err_t read_regs(rt_uint8_t reg, rt_uint8_t len, rt_uint8_t *buf)
     }
     return res;
 }
+
+/* Tick of the last init() (= every screen-on power-up). Read failures log how
+   long after power-up they happen: clustered right after wake = rail/boot
+   timing, spread across the wear = bus or chip. */
+static rt_tick_t ft_init_tick;
 
 static void ft3168_correct_pos(touch_msg_t ppos)
 {
@@ -201,13 +210,13 @@ static rt_err_t read_point(touch_msg_t p_msg)
             if (RT_EOK != err)
             {
                 LOG_D("get xL fail\n");
-                res = 1;
+                goto ERROR_HANDLE;
             }
             err = read_regs(FT_P1_XH, 1, &out_val[1]);
             if (RT_EOK != err)
             {
                 LOG_D("get xH fail\n");
-                res = 1;
+                goto ERROR_HANDLE;
             }
             LOG_D("outx 0x%02x, 0x%02x, 0x%02x\n", out_val[0], out_val[1], out_val[2]);
             p_msg->x = ((out_val[1] & 0x7) << 8) | out_val[0];
@@ -217,13 +226,13 @@ static rt_err_t read_point(touch_msg_t p_msg)
             if (RT_EOK != err)
             {
                 LOG_D("get yL fail\n");
-                res = 1;
+                goto ERROR_HANDLE;
             }
             err = read_regs(FT_P1_YH, 1, &out_val[1]);
             if (RT_EOK != err)
             {
                 LOG_D("get yH fail\n");
-                res = 1;
+                goto ERROR_HANDLE;
             }
             LOG_D("outy 0x%02x, 0x%02x, 0x%02x\n", out_val[0], out_val[1], out_val[2]);
             p_msg->y = ((out_val[1] & 0x7) << 8) | out_val[0];
@@ -250,10 +259,13 @@ static rt_err_t read_point(touch_msg_t p_msg)
     }
 
 ERROR_HANDLE:
+    /* Still a release on failure (losing a real lift would leave the finger
+       "stuck" down), but never a DOWN with half-read coordinates. */
     p_msg->x = 0;
     p_msg->y = 0;
     p_msg->event = TOUCH_EVENT_UP;
-    LOG_E("Error, return Up event, x = %d, y = %d\n", p_msg->x, p_msg->y);
+    LOG_E("read fail %ums after power-on, return Up event",
+          (unsigned)((rt_tick_get() - ft_init_tick) * 1000 / RT_TICK_PER_SECOND));
 
     return RT_ERROR;
 }
@@ -320,6 +332,7 @@ static rt_err_t init(void)
             LOG_I("ft3168 id=%d", id);
         }
     }
+    ft_init_tick = rt_tick_get();
     LOG_D("ft3168 init OK");
     return RT_EOK;
 }
@@ -483,5 +496,49 @@ int cmd_ft_test(int argc, char *argv[])
 
 FINSH_FUNCTION_EXPORT_ALIAS(cmd_ft_test, __cmd_ft_test, Test hw ft3168);
 #endif /* FT3168_FUNC_TEST */
+
+#if defined(RT_USING_FINSH)
+/* tp_scan [reset_ms] -- hold the touch reset low for reset_ms (default 200),
+   release, wait 300 ms, then probe every 7-bit address on the touch I2C bus.
+   Tells a dead touch chip / flex (others ACK, 0x38 silent) from a dead bus
+   (nothing ACKs). Bench diagnosis only. */
+static void tp_scan(int argc, char **argv)
+{
+    int hold = (argc > 1) ? atoi(argv[1]) : 200;
+    struct rt_i2c_bus_device *bus =
+        (struct rt_i2c_bus_device *)rt_device_find(TOUCH_DEVICE_NAME);
+    if (bus == RT_NULL)
+    {
+        rt_kprintf("tp_scan: no bus %s\n", TOUCH_DEVICE_NAME);
+        return;
+    }
+    rt_device_open((rt_device_t)bus, RT_DEVICE_FLAG_RDWR);
+
+    BSP_TP_Reset(0);
+    rt_thread_mdelay(hold);
+    BSP_TP_Reset(1);
+    rt_thread_mdelay(300);
+
+    int found = 0;
+    for (rt_uint16_t addr = 0x08; addr <= 0x77; addr++)
+    {
+        rt_uint8_t v = 0;
+        struct rt_i2c_msg msg;
+        msg.addr = addr;
+        msg.flags = RT_I2C_RD;
+        msg.len = 1;
+        msg.buf = &v;
+        if (rt_i2c_transfer(bus, &msg, 1) == 1)
+        {
+            rt_kprintf("tp_scan: ACK at 0x%02x\n", addr);
+            found++;
+        }
+    }
+    rt_kprintf("tp_scan: bus %s, reset %d ms, %d device(s) answered; "
+               "ft3168 is 0x%02x\n", TOUCH_DEVICE_NAME, hold, found, FT_DEV_ADDR);
+    rt_device_close((rt_device_t)bus);
+}
+MSH_CMD_EXPORT(tp_scan, tp_scan [reset_ms] - reset touch chip and scan its I2C bus);
+#endif
 
 /************************ (C) COPYRIGHT Skaiwalk Technology *******END OF FILE****/

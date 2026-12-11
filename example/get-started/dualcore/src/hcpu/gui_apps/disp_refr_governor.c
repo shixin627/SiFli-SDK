@@ -477,7 +477,7 @@ void disp_gov_notify_operate(void)
         lv_refr_now(lv_disp_get_default());
 }
 
-void disp_gov_notify_screen_on(void)
+void disp_gov_notify_screen_on(bool paint_now)
 {
     if (!s_inited)
         disp_gov_init();
@@ -497,11 +497,12 @@ void disp_gov_notify_screen_on(void)
     gov_apply(true);
     /* Force an immediate synchronous paint so the wake frame shows NOW instead
      * of waiting up to ~1 s for the next refr tick at 1 Hz — this is THE wake-
-     * latency fix. Same guard as disp_gov_notify_operate(): lv_refr_now() must
-     * run on the LVGL thread, and the RESUME event handler runs there. */
+     * latency fix. The wake-from-sleep path passes false: it drops the black
+     * overlay and paints the first frame itself, so painting here would only
+     * flush a black frame. lv_refr_now() must run on the LVGL thread. */
     {
         extern bool is_on_lvgl_thread(void);
-        if (is_on_lvgl_thread())
+        if (paint_now && is_on_lvgl_thread())
             lv_refr_now(lv_disp_get_default());
     }
     gov_schedule_recheck();

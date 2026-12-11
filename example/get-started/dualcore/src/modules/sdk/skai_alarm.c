@@ -363,5 +363,16 @@ static void gui_sleep(int argc, char **argv)
     gui_pm_fsm(GUI_PM_ACTION_SLEEP);
 }
 MSH_CMD_EXPORT(gui_sleep, suspend the GUI now (dev));
+
+/* gui_wake -- wake the screen the way a notification does (dev console),
+   so sleep/wake can be cycled on a bench watch with no touch or button. */
+static void gui_wake(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    extern void watch_system_wakeup(void);
+    watch_system_wakeup();
+}
+MSH_CMD_EXPORT(gui_wake, wake the GUI like a notification does (dev));
 #endif
 #endif
