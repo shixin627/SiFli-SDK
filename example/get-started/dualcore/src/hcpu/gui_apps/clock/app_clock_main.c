@@ -73,7 +73,6 @@
 #include "lv_ext_resource_manager.h"
 #ifdef APP_WATCH_LITE_OS
 #include "pc_link.h"
-#include "hid_mouse.h"
 #endif
 
 #define DBG_TAG "app.clock"
@@ -702,7 +701,12 @@ static void face_swipe_catcher_create(lv_obj_t *parent); /* defined further belo
    本檔只管 arm/disarm:長按=開始聽、手指真的滑動/放開/錶盤收掉=停止聽。
    搖晃本身在 motion thread 判定(bloc_motion_tracking.c 的 watchface_shake_process),
    湊滿兩下由它直接發 LVGL msg 開 app,不回頭經過本檔。 */
+#ifdef APP_WATCH_LITE_OS
+#define FACE_SWIPE_SLOP 24 /* lite 單擊要開觸控板:指腹按放的自然飄移常超過 10px,
+                              門檻內 = 單擊,超過 = 滑動(兩者共用,不會落在中間沒反應) */
+#else
 #define FACE_SWIPE_SLOP 10 /* 既有:超過此判定使用者在滑,鎖定四向 route */
+#endif
 #define FACE_SHAKE_SLOP 34 /* arm 後放寬的容許值:手指壓著搖必然有相對飄移(加上
                               觸控噪聲),10px 會被誤判成在滑。超過此才算真的在滑 */
 static bool s_face_shake_armed;
@@ -1390,6 +1394,22 @@ static void face_swipe_catcher_cb(lv_event_t *e)
     lv_point_t pt;
     lv_indev_get_point(indev, &pt);
 
+#ifdef APP_WATCH_LITE_OS
+    /* Tap = released without ever leaving FACE_SWIPE_SLOP (the entire path counts,
+       including excursions back to the start). Decided on RELEASED, not
+       SHORT_CLICKED: LVGL drops that one after its own 10 px scroll limit or
+       400 ms, so ordinary finger taps opened nothing. Never look at the point on
+       RELEASED: the FT3168 driver reports every lift at (0,0). */
+    static bool tap_candidate;
+    if (code == LV_EVENT_PRESSED)
+        tap_candidate = true;
+    else if (code == LV_EVENT_PRESS_LOST ||
+             (code == LV_EVENT_PRESSING &&
+              (LV_ABS(pt.x - s_face_swipe_start_x) > FACE_SWIPE_SLOP ||
+               LV_ABS(pt.y - s_face_swipe_start_y) > FACE_SWIPE_SLOP)))
+        tap_candidate = false;
+#endif
+
     if (code == LV_EVENT_PRESSED)
     {
         s_face_swipe_start_x = pt.x;
@@ -1397,18 +1417,6 @@ static void face_swipe_catcher_cb(lv_event_t *e)
         s_face_swipe_locked = false;
         s_face_swipe_route = 0;
         face_shake_disarm(); /* 上一次按壓的殘留(RELEASED 沒送到等)先清乾淨 */
-#ifdef APP_WATCH_LITE_OS
-        /* 手指一碰錶盤就是電腦觸控板(founder 2026-12-05:不是點一下才出來)。
-           連著電腦時把這次按壓整個交給觸控板:indev reset → 下一輪 LVGL 以同一根
-           手指重新 hit-test,落在剛蓋上來的觸控板 → 手指不放就能直接移游標。
-           這一按在觸控板那邊只移游標、不點(hid_mouse_lite_summon_press)。
-           沒連電腦:浮「未連線」提示,按壓留在這裡(上下滑照樣拉頁)。 */
-        if (pc_touchpad_show())
-        {
-            hid_mouse_lite_summon_press();
-            lv_indev_reset(indev, NULL);
-        }
-#endif
     }
     else if (code == LV_EVENT_LONG_PRESSED)
     {
@@ -1515,6 +1523,14 @@ static void face_swipe_catcher_cb(lv_event_t *e)
         s_face_swipe_locked = false;
         s_face_swipe_route = 0;
         face_shake_disarm(); /* 放開手指=這次搖晃視窗結束(沒湊滿兩下就作廢) */
+#ifdef APP_WATCH_LITE_OS
+        if (code == LV_EVENT_RELEASED && tap_candidate)
+        {
+            tap_candidate = false;
+            LOG_I("face tap -> touchpad");
+            pc_touchpad_show();
+        }
+#endif
     }
 }
 
