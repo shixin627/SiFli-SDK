@@ -286,22 +286,27 @@ static char *lcd_msg_to_name(LCD_MsgIdDef msg)
 #define EVENT_TO_NAME_CASE(msg) case msg: return #msg
     switch (msg)
     {
+        //async msg
         EVENT_TO_NAME_CASE(LCD_MSG_OPEN);
-        EVENT_TO_NAME_CASE(LCD_MSG_CLOSE);
-        EVENT_TO_NAME_CASE(LCD_MSG_SET_MODE);
-        EVENT_TO_NAME_CASE(LCD_MSG_CTRL_SET_LCD_PRESENT);
-        EVENT_TO_NAME_CASE(LCD_MSG_CTRL_ASSERT_IF_DRAWTIMEOUT);
         EVENT_TO_NAME_CASE(LCD_MSG_POWER_ON);
-        EVENT_TO_NAME_CASE(LCD_MSG_POWER_OFF);
         EVENT_TO_NAME_CASE(LCD_MSG_DRAW_RECT_ASYNC);
         EVENT_TO_NAME_CASE(LCD_MSG_DRAW_COMP_RECT_ASYNC);
-        EVENT_TO_NAME_CASE(LCD_MSG_SET_BRIGHTNESS);
+        EVENT_TO_NAME_CASE(LCD_MSG_SET_NEXT_TE);
+        EVENT_TO_NAME_CASE(LCD_MSG_GET_BRIGHTNESS_ASYNC);
+        EVENT_TO_NAME_CASE(LCD_MSG_FLUSH_RECT_ASYNC);
 
+        //sync msg
+        EVENT_TO_NAME_CASE(LCD_MSG_CONTROL);
+        EVENT_TO_NAME_CASE(LCD_MSG_CLOSE);
+        EVENT_TO_NAME_CASE(LCD_MSG_POWER_OFF);
+        EVENT_TO_NAME_CASE(LCD_MSG_SET_MODE);
         EVENT_TO_NAME_CASE(LCD_MSG_DRAW_RECT);
         EVENT_TO_NAME_CASE(LCD_MSG_SET_WINDOW);
         EVENT_TO_NAME_CASE(LCD_MSG_SET_PIXEL);
         EVENT_TO_NAME_CASE(LCD_MSG_GET_PIXEL);
-
+        EVENT_TO_NAME_CASE(LCD_MSG_SET_BRIGHTNESS);
+        EVENT_TO_NAME_CASE(LCD_MSG_CTRL_SET_LCD_PRESENT);
+        EVENT_TO_NAME_CASE(LCD_MSG_CTRL_ASSERT_IF_DRAWTIMEOUT);
     default:
         return "UNKNOW";
     }
@@ -749,7 +754,7 @@ static rt_err_t lcd_hw_open(void)
     }
 #endif /* HAL_DSI_MODULE_ENABLED */
 
-#ifdef HAL_V2D_GPU_MODULE_ENABLED
+#if defined(HAL_V2D_GPU_MODULE_ENABLED) && !defined(DRV_EPIC_NEW_API_DUAL_CORE_HCPU)
     HAL_NVIC_SetPriority(V2D_GPU_IRQn, 3, 0);
     HAL_NVIC_EnableIRQ(V2D_GPU_IRQn);
 #endif
@@ -975,7 +980,7 @@ static void lcd_driver_print_error_info(void)
 #endif /* SF32LB55X */
 
             LOG_E(" PTC_MEM4=%x, DMA_TC8=%x", hwp_ptc1->MEM4, hwp_dmac1->CM0AR8);
-
+#ifdef SF32LB55X
             LOG_E("BTIM1 CR=%x, PSC=%x,ARR=%x, EGR=%x", hwp_btim1->CR1, hwp_btim1->PSC, hwp_btim1->ARR, hwp_btim1->EGR);
             LOG_E("BTIM2 CR=%x, PSC=%x,ARR=%x, EGR=%x", hwp_btim2->CR1, hwp_btim2->PSC, hwp_btim2->ARR, hwp_btim2->EGR);
 
@@ -984,11 +989,22 @@ static void lcd_driver_print_error_info(void)
                 LOG_E("ERR: ptc_code[0,24]=%08x, %08x", drv_lcd.hlcdc.ptc_code[0],
                       drv_lcd.hlcdc.ptc_code[24]);
             }
+#endif /* SF32LB55X */
 
 #ifdef hwp_busmon1
-            if ((hwp_busmon1->MIN7 != (uint32_t)(&hwp_ptc1->MEM4)) || (hwp_busmon1->MAX7 != hwp_busmon1->MIN7 + 4))
+            /* Match the RAMLESS BUSMON channel selected by the LCDC HAL. */
+#ifdef SF32LB58X
+            const uint32_t busmon_channel = 4;
+            uint32_t busmon_min = hwp_busmon1->MIN4;
+            uint32_t busmon_max = hwp_busmon1->MAX4;
+#else
+            const uint32_t busmon_channel = 7;
+            uint32_t busmon_min = hwp_busmon1->MIN7;
+            uint32_t busmon_max = hwp_busmon1->MAX7;
+#endif /* SF32LB58X */
+            if ((busmon_min != (uint32_t)(&hwp_ptc1->MEM4)) || (busmon_max != busmon_min + 4))
             {
-                LOG_E("ERR: BUS_MON7=[%x, %x]", hwp_busmon1->MIN7, hwp_busmon1->MAX7);
+                LOG_E("ERR: BUS_MON%d=[%x, %x]", busmon_channel, busmon_min, busmon_max);
             }
 #endif /* hwp_busmon1 */
 
@@ -1273,6 +1289,7 @@ static rt_err_t api_lcd_control(rt_device_t dev, int cmd, void *args)
         msg.content.ctrl_ctx.dev = dev;
         msg.content.ctrl_ctx.cmd = cmd;
         msg.content.ctrl_ctx.args = args;
+        LOG_D("lcd control cmd: %d", cmd);
         break;
     }
 
@@ -3333,4 +3350,3 @@ static rt_err_t lcd_ctrl(int argc, char **argv)
 }
 MSH_CMD_EXPORT(lcd_ctrl, lcd control);
 #endif /* RT_USING_FINSH */
-

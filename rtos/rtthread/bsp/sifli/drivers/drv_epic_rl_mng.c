@@ -44,16 +44,41 @@ L1_RET_BSS_SECT_BEGIN(drv_epic_render_list_pool)
 L1_RET_BSS_SECT(drv_epic_render_list_pool, ALIGN(RT_ALIGN_SIZE) static priv_render_list_t drv_epic_render_list_pool[render_list_pool_max]);
 L1_RET_BSS_SECT_END
 
+/* Circle coverage survives sleep together with its retained cache key. */
+#ifdef DRV_EPIC_ARC_CAP_MASK_IN_PSRAM
+L2_RET_BSS_SECT_BEGIN(drv_epic_arc_cap)
+ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_mask_buf2_pool[mask_buf2_max_bytes] L2_RET_BSS_SECT(drv_epic_arc_cap);
+L2_RET_BSS_SECT_END
+#else
+L1_RET_BSS_SECT_BEGIN(drv_epic_arc_cap)
+L1_RET_BSS_SECT(drv_epic_arc_cap, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_mask_buf2_pool[mask_buf2_max_bytes]);
+L1_RET_BSS_SECT_END
+#endif
+
 L1_NON_RET_BSS_SECT_BEGIN(drv_epic_stack)
+#ifndef DRV_EPIC_SW_MASK_POOL_IN_PSRAM
 L1_NON_RET_BSS_SECT(drv_epic_stack, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_mask_buf_pool[mask_buf_max_bytes]);
-L1_NON_RET_BSS_SECT(drv_epic_stack, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_mask_buf2_pool[mask_buf2_max_bytes]);
+#endif
+#ifndef DRV_EPIC_LETTER_POOL_IN_PSRAM
 L1_NON_RET_BSS_SECT(drv_epic_stack, ALIGN(RT_ALIGN_SIZE) static drv_epic_letter_type_t drv_epic_letter_pool[letter_pool_max * render_list_pool_max]);
+#endif
 #if (rotate_buf_bytes > 0)
     L1_NON_RET_BSS_SECT(drv_epic_stack, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_rotate_buf[rotate_buf_bytes]);
 #endif
 L1_NON_RET_BSS_SECT(drv_epic_stack, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_stack[4096]);
 L1_NON_RET_BSS_SECT_END
 
+#ifdef DRV_EPIC_SW_MASK_POOL_IN_PSRAM
+L2_NON_RET_BSS_SECT_BEGIN(drv_epic_masks)
+L2_NON_RET_BSS_SECT(drv_epic_masks, ALIGN(64) static uint8_t drv_epic_mask_buf_pool[RT_ALIGN(mask_buf_max_bytes, 64)]);
+L2_NON_RET_BSS_SECT_END
+#endif
+
+#ifdef DRV_EPIC_LETTER_POOL_IN_PSRAM
+L2_NON_RET_BSS_SECT_BEGIN(drv_epic_letters)
+L2_NON_RET_BSS_SECT(drv_epic_letters, ALIGN(RT_ALIGN_SIZE) static drv_epic_letter_type_t drv_epic_letter_pool[letter_pool_max * render_list_pool_max]);
+L2_NON_RET_BSS_SECT_END
+#endif
 
 
 
@@ -121,6 +146,12 @@ static void render_lock_flash(drv_epic_render_list_t list)
 
         if (o->op == DRV_EPIC_DRAW_IMAGE)
             add_flash_addr((uint32_t)o->desc.blend.layer.data);
+
+        if (o->op == DRV_EPIC_DRAW_RECT && o->desc.rectangle.bg_image)
+            add_flash_addr((uint32_t)o->desc.rectangle.bg_image->layer.data);
+
+        if (o->op == DRV_EPIC_DRAW_ARC && o->desc.arc.image)
+            add_flash_addr((uint32_t)o->desc.arc.image->data);
 
         if (o->op == DRV_EPIC_DRAW_LETTERS)
         {
@@ -1015,7 +1046,9 @@ rt_err_t drv_epic_commit_op(drv_epic_operation *op)
             drv_epic_operation *prev_op = rt_list_entry(op->list.prev, drv_epic_operation, list);
             drv_epic_operation *curr_op = op;
 
-            if ((DRV_EPIC_DRAW_FILL == prev_op->op) && (prev_op->desc.fill.opa >= OPA_MAX) && (NULL == prev_op->mask.data)
+            if ((DRV_EPIC_DRAW_FILL == prev_op->op) &&
+                    (DRV_EPIC_FILL_SOLID == prev_op->desc.fill.type) &&
+                    (prev_op->desc.fill.opa >= OPA_MAX) && (NULL == prev_op->mask.data)
                     && (DRV_EPIC_DRAW_IMAGE == op->op) && (EPIC_BLEND_MODE_FIXED_BG == op->desc.blend.use_dest_as_bg)
                     && (0 == op->desc.blend.layer.transform_cfg.angle) && (0 == op->desc.blend.layer.transform_cfg.type)
                     && (EPIC_INPUT_SCALE_NONE == op->desc.blend.layer.transform_cfg.scale_x)
@@ -1056,7 +1089,10 @@ rt_err_t drv_epic_commit_op(drv_epic_operation *op)
                     curr_op_merged = true;
                 }
             }
-            else if ((DRV_EPIC_DRAW_FILL == prev_op->op) && (DRV_EPIC_DRAW_FILL == curr_op->op))
+            else if ((DRV_EPIC_DRAW_FILL == prev_op->op) &&
+                     (DRV_EPIC_FILL_SOLID == prev_op->desc.fill.type) &&
+                     (DRV_EPIC_DRAW_FILL == curr_op->op) &&
+                     (DRV_EPIC_FILL_SOLID == curr_op->desc.fill.type))
             {
                 if (drv_epic.dbg_flag_dis_merge_operations & 2) goto __COMMIT_OPERATION;
 

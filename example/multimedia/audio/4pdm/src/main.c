@@ -26,6 +26,9 @@
     #error "only support for gcc compiler"
 #endif
 
+extern int get_pdm_volume();
+extern int Set_pdm_gain(int8_t value);
+
 #define SAVE_ANYKA_OUTPUT_BY_DUMP   0
 
 #define PDM_DELAY_SAMPLES       0
@@ -33,7 +36,11 @@
 #define PDM1_AFTER_PDM2         1 //delete this if PDM2 after PDM1
 
 
-#define PDM_MOMO_FRAME_SIZE     320
+#if defined(PKG_USING_ELEVOC) || defined(PKG_USING_SOUNDPLUS)
+    #define PDM_MOMO_FRAME_SIZE     480
+#else
+    #define PDM_MOMO_FRAME_SIZE     320
+#endif
 #define PDM_STREO_FRAME_SIZE    (PDM_MOMO_FRAME_SIZE * 2)
 #define PDM_4MIC_FRAME_SIZE     (PDM_STREO_FRAME_SIZE * 2)
 
@@ -52,6 +59,8 @@
 #define RX_EVT_PDM1     (1 << 0)
 #define RX_EVT_PDM2     (1 << 1)
 #define RX_EVT_EXIT     (1 << 2)
+
+#define SPEAKER_CACHE_SIZE  4096
 
 
 typedef struct
@@ -76,16 +85,60 @@ static char pdm_interface[10];
 static int total_channels = 0;
 static int is_raw = 0;
 
-audio_client_t client = NULL;
+static int old_pmd_volume;
+static audio_client_t g_client = NULL;
 static uint32_t data_raw_len = 0;
 static uint32_t anyka_out_len = 0;
 static int fd_dump = 0;
 static int fd_output = 0;
+static int fd_speaker = -1;
+static int cache_full = 0;
+static int last_len;
+static uint8_t pcm[SPEAKER_CACHE_SIZE / 2];
+
 L2_RET_BSS_SECT_BEGIN(data2)
 ALIGN(4) uint8_t data_raw[0x300000] L2_RET_BSS_SECT(data2);
 ALIGN(4) uint8_t anyka_output[0x100000] L2_RET_BSS_SECT(data2);
 L2_RET_BSS_SECT_END
 
+#define AUDIO_PSRAM_HEAP_SIZE   (0x200000)
+L2_NON_RET_BSS_SECT_BEGIN(frambuf)
+L2_NON_RET_BSS_SECT(frambuf, ALIGN(4) static uint8_t audio_psram_heap[AUDIO_PSRAM_HEAP_SIZE]);
+L2_NON_RET_BSS_SECT_END
+static struct rt_memheap audio_psram_memheap;
+
+static int audio_psram_memheap_init(void)
+{
+    rt_memheap_init(&audio_psram_memheap, "audio_psram",
+                    (void *)audio_psram_heap, sizeof(audio_psram_heap));
+    return 0;
+}
+INIT_PREV_EXPORT(audio_psram_memheap_init);
+
+void *audio_mem_malloc(uint32_t size)
+{
+    void *ptr = rt_memheap_alloc(&audio_psram_memheap, size);
+    RT_ASSERT(ptr);
+    return ptr;
+}
+
+void audio_mem_free(void *ptr)
+{
+    if (ptr)
+        rt_memheap_free(ptr);
+}
+
+void *audio_mem_calloc(uint32_t count, uint32_t size)
+{
+    void *ptr = rt_memheap_calloc(&audio_psram_memheap, count, size);
+    RT_ASSERT(ptr);
+    return ptr;
+}
+
+void *audio_mem_realloc(void *mem_address, unsigned int newsize)
+{
+    return rt_memheap_realloc(&audio_psram_memheap, mem_address, newsize);
+}
 
 /** Mount file system if using NAND, as BT NVDS is save in file*/
 #if defined(RT_USING_DFS)
@@ -226,7 +279,7 @@ void write_data_to_file(int fd, uint8_t *data, uint32_t data_len)
 }
 static int mic_callback(audio_server_callback_cmt_t cmd, void *callback_userdata, uint32_t reserved)
 {
-    audio_client_t client = *((audio_client_t *)callback_userdata);
+    //audio_client_t client = *((audio_client_t *)callback_userdata);
     if (cmd == as_callback_cmd_data_coming)
     {
         audio_server_coming_data_t *p = (audio_server_coming_data_t *)reserved;
@@ -234,19 +287,19 @@ static int mic_callback(audio_server_callback_cmt_t cmd, void *callback_userdata
         {
             if (total_channels == 4)
             {
-                RT_ASSERT(p->data_len == 640);
+                RT_ASSERT(p->data_len == PDM_4MIC_FRAME_SIZE);
                 LOG_I("raw pdm %d stereo data comming len=%d", p->reserved, p->data_len);
                 wav_save_data(data_raw, sizeof(data_raw), p->data, p->data_len, &data_raw_len);
             }
             else if (total_channels == 2)
             {
-                RT_ASSERT(p->data_len == 640);
+                RT_ASSERT(p->data_len == PDM_STREO_FRAME_SIZE);
                 LOG_I("raw pdm %d stereo data comming len=%d", p->reserved, p->data_len);
                 wav_save_data(data_raw, sizeof(data_raw), p->data, p->data_len, &data_raw_len);
             }
             else
             {
-                RT_ASSERT(p->data_len == 320);
+                RT_ASSERT(p->data_len == PDM_MOMO_FRAME_SIZE);
                 LOG_I("raw pdm %d mono data comming len=%d", p->reserved, p->data_len);
                 wav_save_data(data_raw, sizeof(data_raw), p->data, p->data_len, &data_raw_len);
             }
@@ -254,17 +307,74 @@ static int mic_callback(audio_server_callback_cmt_t cmd, void *callback_userdata
         else
         {
 #if !SAVE_ANYKA_OUTPUT_BY_DUMP
-            RT_ASSERT(p->data_len == 320);
+            //RT_ASSERT(p->data_len == 320);
             //LOG_I("anyka pdm %d data comming len=%d", p->reserved, p->data_len);
             wav_save_data(anyka_output, sizeof(anyka_output), p->data, p->data_len, &anyka_out_len);
 #endif
         }
     }
+    else if (cmd == as_callback_cmd_cache_half_empty || cmd == as_callback_cmd_cache_empty)
+    {
+        if (!g_client)
+        {
+            rt_kprintf("no g_client=%p\n", g_client);
+            return 0;
+        }
+
+        if (cache_full)
+        {
+            int rewritted = audio_write(g_client, (uint8_t *)pcm, last_len);
+            if (rewritted == 0)
+            {
+                return 0;
+            }
+            else if (rewritted > 0)
+            {
+                cache_full = 0;
+            }
+            else
+            {
+                return 0;
+            }
+        }
+        if (fd_speaker >= 0)
+        {
+            for (int i = 0; i < SPEAKER_CACHE_SIZE / sizeof(pcm); i++)
+            {
+                int len = read(fd_speaker, (void *)pcm, sizeof(pcm));
+                if (len < 0)
+                {
+                    rt_kprintf("read pcm error\n");
+                    break;
+                }
+                if (len < sizeof(pcm))
+                {
+                    lseek(fd_speaker, 0, SEEK_SET);
+                    if (len == 0)
+                    {
+                        continue;
+                    }
+                }
+
+                int writted = audio_write(g_client, (uint8_t *)pcm, len);
+                if (writted == 0)
+                {
+                    cache_full = 1;
+                    last_len = len;
+                    break;
+                }
+                if (writted < 0)
+                    break;
+            }
+        }
+    }
+
     return 0;
 }
 
 static void pdm(uint8_t argc, char **argv)
 {
+    int val = 90;
     char *value = NULL;
     uint32_t samplerate = 16000;
 
@@ -274,8 +384,17 @@ static void pdm(uint8_t argc, char **argv)
         return;
     }
 
-    if (strcmp(argv[1], "open") == 0 && (pdm_status == 0) && argc >= 5)
+    if ((!strcmp(argv[1], "open") || !strcmp(argv[1], "open_with_spk")) && (pdm_status == 0) && argc >= 5)
     {
+        if (!strcmp(argv[1], "open_with_spk"))
+        {
+            cache_full = 0;
+            fd_speaker = open("/10086.pcm", O_RDONLY | O_BINARY);
+            if (fd_speaker < 0)
+            {
+                rt_kprintf("cat file pcm file file");
+            }
+        }
         pdm_status = 1;
         strncpy(pdm_interface, argv[2], sizeof(pdm_interface));
         total_channels = atoi(argv[3]);
@@ -298,6 +417,7 @@ static void pdm(uint8_t argc, char **argv)
         audio_parameter_t pa = {0};
 
         pa.write_bits_per_sample = 16;
+        pa.write_cache_size = SPEAKER_CACHE_SIZE;
         pa.write_channnel_num = 1;
         pa.write_samplerate = 16000;
         pa.read_bits_per_sample = 16;
@@ -326,26 +446,52 @@ static void pdm(uint8_t argc, char **argv)
         if (total_channels == 2 || total_channels == 4)
         {
             pa.read_channnel_num = 2; // each PDM is stereo
+            if (argc > 5)
+            {
+                pa.enable_mic_ssl = 1;
+            }
+            if (argc > 6)
+            {
+                val = atoi(argv[6]);
+            }
         }
-        client = audio_open(AUDIO_TYPE_LOCAL_RECORD, AUDIO_RX, &pa, mic_callback, &client);
+        if (fd_speaker >= 0)
+        {
+            g_client = audio_open(AUDIO_TYPE_LOCAL_RECORD, AUDIO_TXRX, &pa, mic_callback, &g_client);
+        }
+        else
+        {
+            g_client = audio_open(AUDIO_TYPE_LOCAL_RECORD, AUDIO_RX, &pa, mic_callback, &g_client);
+        }
+        LOG_I("g_client=%p", g_client);
+        old_pmd_volume = get_pdm_volume();
+        Set_pdm_gain(val);
         return;
     }
 
     if (strcmp(argv[1], "close") == 0 && (pdm_status == 1))
     {
         pdm_status = 0;
+        Set_pdm_gain(old_pmd_volume);
+        audio_close(g_client);
+        g_client = NULL;
 
-        audio_close(client);
-        client = NULL;
+        if (fd_speaker >= 0)
+        {
+            close(fd_speaker);
+            fd_speaker = -1;
+            cache_full = 0;
+            last_len = 0;
+        }
 
         if (is_raw)
         {
-            wav_fill_header(data_raw, data_raw_len, total_channels);
+            wav_fill_header(data_raw, data_raw_len - 44, total_channels);
         }
         else
         {
-            wav_fill_header(data_raw, data_raw_len, total_channels);
-            wav_fill_header(anyka_output, anyka_out_len, 1);
+            wav_fill_header(data_raw, data_raw_len - 44, total_channels);
+            wav_fill_header(anyka_output, anyka_out_len - 44, 1);
         }
 
         fd_dump = open(MIC_RECORD_FILE, O_RDWR | O_CREAT | O_TRUNC | O_BINARY);
@@ -363,11 +509,39 @@ static void pdm(uint8_t argc, char **argv)
         rt_kprintf("PDM closed\r\n");
     }
 
+    if (strcmp(argv[1], "stop") == 0 && (pdm_status == 1))
+    {
+        pdm_status = 0;
+        Set_pdm_gain(old_pmd_volume);
+        audio_close(g_client);
+        g_client = NULL;
+
+        if (fd_speaker >= 0)
+        {
+            close(fd_speaker);
+            fd_speaker = -1;
+            cache_full = 0;
+            last_len = 0;
+        }
+
+        if (is_raw)
+        {
+            wav_fill_header(data_raw, data_raw_len - 44, total_channels);
+        }
+        else
+        {
+            wav_fill_header(data_raw, data_raw_len - 44, total_channels);
+            wav_fill_header(anyka_output, anyka_out_len - 44, 1);
+        }
+
+        rt_kprintf("PDM stopped\r\n");
+    }
+
     if (strcmp(argv[1], "play") == 0 && (pdm_status == 0))
     {
         pdm_status = 2;
         audio_server_set_private_volume(AUDIO_TYPE_LOCAL_MUSIC, 15);
-        mp3ctrl_handle handle = mp3ctrl_open(AUDIO_TYPE_LOCAL_MUSIC, ANYKA_OUTPUT_FILE, mp3_callback_func, NULL);
+        mp3ctrl_handle handle = mp3ctrl_open_buffer(AUDIO_TYPE_LOCAL_MUSIC, anyka_output, anyka_out_len, mp3_callback_func, NULL);
         if (handle)
         {
             mp3ctrl_play(handle);

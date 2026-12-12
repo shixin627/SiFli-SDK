@@ -15,19 +15,19 @@
 #define SPI_PRINTF HAL_DBG_printf
 
 /** @addtogroup BF0_HAL_Driver
-  * @{
-  */
+ * @{
+ */
 
 /** @defgroup SPI SPI
-  * @brief SPI HAL module driver
-  * @{
-  */
+ * @brief SPI HAL module driver
+ * @{
+ */
 #if defined(HAL_SPI_MODULE_ENABLED) ||defined(_SIFLI_DOXYGEN_)
 /* Private typedef -----------------------------------------------------------*/
 /* Private defines -----------------------------------------------------------*/
 /** @defgroup SPI_Private_Constants SPI Private Constants
-  * @{
-  */
+ * @{
+ */
 #define SPI_DEFAULT_TIMEOUT 100U
 
 #ifdef DMA_LINK_LIST_SUPPORT
@@ -66,15 +66,15 @@ DMA_LinkListTypeDef dma_link_list;
 #endif /* DMA_LINK_LIST_SUPPORT */
 
 /**
-  * @}
-  */
+ * @}
+ */
 
 /* Private macros ------------------------------------------------------------*/
 /* Private variables ---------------------------------------------------------*/
 /* Private function prototypes -----------------------------------------------*/
 /** @defgroup SPI_Private_Functions SPI Private Functions
-  * @{
-  */
+ * @{
+ */
 static void SPI_DMATransmitCplt(DMA_HandleTypeDef *hdma);
 static void SPI_DMAReceiveCplt(DMA_HandleTypeDef *hdma);
 static void SPI_DMATransmitReceiveCplt(DMA_HandleTypeDef *hdma);
@@ -118,13 +118,13 @@ static HAL_StatusTypeDef SPI_EndRxTxTransaction(SPI_HandleTypeDef *hspi, uint32_
 static uint8_t SPI_GetIdx(SPI_HandleTypeDef *hspi);
 
 /**
-  * @}
-  */
+ * @}
+ */
 
 /* Exported functions --------------------------------------------------------*/
 /** @defgroup SPI_Exported_Functions SPI Exported Functions
-  * @{
-  */
+ * @{
+ */
 
 /** @defgroup SPI_Exported_Functions_Group1 Initialization and de-initialization functions
  *  @brief    Initialization and Configuration functions
@@ -160,12 +160,12 @@ static uint8_t SPI_GetIdx(SPI_HandleTypeDef *hspi);
   */
 
 /**
-  * @brief  Initialize the SPI according to the specified parameters
-  *         in the SPI_InitTypeDef and initialize the associated handle.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval HAL status
-  */
+ * @brief  Initialize the SPI according to the specified parameters
+ *         in the SPI_InitTypeDef and initialize the associated handle.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Init(SPI_HandleTypeDef *hspi)
 {
     uint32_t value;
@@ -260,6 +260,7 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Init(SPI_HandleTypeDef *hspi)
     /* Configure : SPI_SFRM_POL*/
     //WRITE_REG(hspi->Instance->SFRM_POL, (hspi->Init.SFRMPol));
 #ifdef SPI_FRM_HDR_DATA_HDR_DATA
+    WRITE_REG(hspi->Instance->TOP_CTRL, SPI_TOP_CTRL_CLK_SSP_EN);
     if (1 == hspi->Init.BaudRatePrescaler)
     {
         SET_BIT(hspi->Instance->TOP_CTRL, SPI_TOP_CTRL_CLK_SEL);
@@ -270,7 +271,6 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Init(SPI_HandleTypeDef *hspi)
                    MAKE_REG_VAL(hspi->Init.BaudRatePrescaler, SPI_TOP_CTRL_CLK_DIV_Msk, SPI_TOP_CTRL_CLK_DIV_Pos));
     }
 
-    SET_BIT(hspi->Instance->TOP_CTRL, SPI_TOP_CTRL_CLK_SSP_EN);
     SET_BIT(hspi->Instance->TOP_CTRL, value);
 
     if (hspi->Init.Direction == SPI_DIRECTION_1LINE)
@@ -290,6 +290,14 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Init(SPI_HandleTypeDef *hspi)
         hspi->Instance->TOP_CTRL &= ~SPI_TOP_CTRL_SPI_DI_SEL;
         WRITE_REG(hspi->Instance->TOP_CTRL2, 0);
         //hspi->Instance->TOP_CTRL2 &= ~SPI_TOP_CTRL2_FRM_TRI_WIRE_EN;
+    }
+
+    /* invert RX sampling clock to gain margin when sampling slave
+       data at high SCK rate (48M undivided) / weak drive strength case.
+       Only needed in this case, otherwise keep default sampling phase. */
+    if ((SPI_MODE_MASTER == hspi->Init.Mode) && (1 == hspi->Init.BaudRatePrescaler))
+    {
+        SET_BIT(hspi->Instance->TOP_CTRL2, SPI_TOP_CTRL2_INV_RX_CLK);
     }
 
 #else /*!SPI_FRM_HDR_DATA_HDR_DATA*/
@@ -326,6 +334,11 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Init(SPI_HandleTypeDef *hspi)
     {
         hspi->Instance->TRIWIRE_CTRL &= ~SPI_TRIWIRE_CTRL_SPI_TRI_WIRE_EN;
         hspi->Instance->TOP_CTRL &= ~SPI_TOP_CTRL_TTE;
+        if (hspi->Init.Direction == SPI_DIRECTION_2LINES_RXONLY)
+        {
+            // TODO: why?
+            hspi->Instance->TRIWIRE_CTRL |= SPI_TRIWIRE_CTRL_SSP_WORK_WIDTH_DYN_CHANGE;
+        }
 #ifdef SPI_CLK_CTRL_SPI_DI_SEL
         hspi->Instance->CLK_CTRL &= ~SPI_CLK_CTRL_SPI_DI_SEL;
 #endif /* SPI_CLK_CTRL_SPI_DI_SEL */
@@ -358,11 +371,11 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Init(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  De-Initialize the SPI peripheral.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval HAL status
-  */
+ * @brief  De-Initialize the SPI peripheral.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_DeInit(SPI_HandleTypeDef *hspi)
 {
     /* Check the SPI handle allocation */
@@ -392,11 +405,11 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_DeInit(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  Initialize the SPI MSP.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Initialize the SPI MSP.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 __weak void HAL_SPI_MspInit(SPI_HandleTypeDef *hspi)
 {
     /* Prevent unused argument(s) compilation warning */
@@ -408,11 +421,11 @@ __weak void HAL_SPI_MspInit(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  De-Initialize the SPI MSP.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  De-Initialize the SPI MSP.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 __weak void HAL_SPI_MspDeInit(SPI_HandleTypeDef *hspi)
 {
     /* Prevent unused argument(s) compilation warning */
@@ -424,8 +437,8 @@ __weak void HAL_SPI_MspDeInit(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @}
-  */
+ * @}
+ */
 
 /** @defgroup SPI_Exported_Functions_Group2 IO operation functions
  *  @brief   Data transfers functions
@@ -461,14 +474,14 @@ __weak void HAL_SPI_MspDeInit(SPI_HandleTypeDef *hspi)
   */
 
 /**
-  * @brief  Transmit an amount of data in blocking mode.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @param  pData pointer to data buffer
-  * @param  Size amount of data to be sent
-  * @param  Timeout Timeout duration
-  * @retval HAL status
-  */
+ * @brief  Transmit an amount of data in blocking mode.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @param  pData pointer to data buffer
+ * @param  Size amount of data to be sent
+ * @param  Timeout Timeout duration
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Transmit(SPI_HandleTypeDef *hspi, uint8_t *pData, uint16_t Size, uint32_t Timeout)
 {
     uint32_t tickstart = 0U;
@@ -647,11 +660,11 @@ error:
 
 #define SPI_FIFO_SIZE       16
 /**
-  * @brief Flush the RX fifo.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for the specified SPI module.
-  * @retval HAL status
-  */
+ * @brief Flush the RX fifo.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for the specified SPI module.
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_FlushRxFifo(SPI_HandleTypeDef *hspi)
 {
     __IO uint32_t tmpreg;
@@ -670,14 +683,14 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_FlushRxFifo(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  Receive an amount of data in blocking mode.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @param  pData pointer to data buffer
-  * @param  Size amount of data to be received
-  * @param  Timeout Timeout duration
-  * @retval HAL status
-  */
+ * @brief  Receive an amount of data in blocking mode.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @param  pData pointer to data buffer
+ * @param  Size amount of data to be received
+ * @param  Timeout Timeout duration
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Receive(SPI_HandleTypeDef *hspi, uint8_t *pData, uint16_t Size, uint32_t Timeout)
 {
 #if (USE_SPI_CRC != 0U)
@@ -821,6 +834,28 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Receive(SPI_HandleTypeDef *hspi, uint8_
             }
         }
     }
+    else if (hspi->Init.DataSize == SPI_DATASIZE_32BIT)
+    {
+        while (hspi->RxXferCount > 0U)
+        {
+            /* Check the RXNE flag */
+            if (__HAL_SPI_GET_FLAG(hspi, SPI_FLAG_RXNE))
+            {
+                *((uint32_t *)pData) = hspi->Instance->DATA;
+                pData += sizeof(uint32_t);
+                hspi->RxXferCount--;
+            }
+            else
+            {
+                /* Timeout management */
+                if ((Timeout == 0U) || ((Timeout != HAL_MAX_DELAY) && ((HAL_GetTick() - tickstart) >=  Timeout)))
+                {
+                    errorcode = HAL_TIMEOUT;
+                    goto error;
+                }
+            }
+        }
+    }
     else
     {
         /* Transfer loop */
@@ -872,15 +907,15 @@ error :
 }
 
 /**
-  * @brief  Transmit and Receive an amount of data in blocking mode.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @param  pTxData pointer to transmission data buffer
-  * @param  pRxData pointer to reception data buffer
-  * @param  Size amount of data to be sent and received
-  * @param  Timeout Timeout duration
-  * @retval HAL status
-  */
+ * @brief  Transmit and Receive an amount of data in blocking mode.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @param  pTxData pointer to transmission data buffer
+ * @param  pRxData pointer to reception data buffer
+ * @param  Size amount of data to be sent and received
+ * @param  Timeout Timeout duration
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_TransmitReceive(SPI_HandleTypeDef *hspi, uint8_t *pTxData, uint8_t *pRxData, uint16_t Size,
         uint32_t Timeout)
 {
@@ -1106,13 +1141,13 @@ error :
 }
 
 /**
-  * @brief  Transmit an amount of data in non-blocking mode with Interrupt.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @param  pData pointer to data buffer
-  * @param  Size amount of data to be sent
-  * @retval HAL status
-  */
+ * @brief  Transmit an amount of data in non-blocking mode with Interrupt.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @param  pData pointer to data buffer
+ * @param  Size amount of data to be sent
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Transmit_IT(SPI_HandleTypeDef *hspi, uint8_t *pData, uint16_t Size)
 {
     HAL_StatusTypeDef errorcode = HAL_OK;
@@ -1224,13 +1259,13 @@ error :
 }
 
 /**
-  * @brief  Receive an amount of data in non-blocking mode with Interrupt.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @param  pData pointer to data buffer
-  * @param  Size amount of data to be sent
-  * @retval HAL status
-  */
+ * @brief  Receive an amount of data in non-blocking mode with Interrupt.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @param  pData pointer to data buffer
+ * @param  Size amount of data to be sent
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Receive_IT(SPI_HandleTypeDef *hspi, uint8_t *pData, uint16_t Size)
 {
     HAL_StatusTypeDef errorcode = HAL_OK;
@@ -1373,14 +1408,14 @@ error :
 }
 
 /**
-  * @brief  Transmit and Receive an amount of data in non-blocking mode with Interrupt.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @param  pTxData pointer to transmission data buffer
-  * @param  pRxData pointer to reception data buffer
-  * @param  Size amount of data to be sent and received
-  * @retval HAL status
-  */
+ * @brief  Transmit and Receive an amount of data in non-blocking mode with Interrupt.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @param  pTxData pointer to transmission data buffer
+ * @param  pRxData pointer to reception data buffer
+ * @param  Size amount of data to be sent and received
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_TransmitReceive_IT(SPI_HandleTypeDef *hspi, uint8_t *pTxData, uint8_t *pRxData, uint16_t Size)
 {
     uint32_t tmp = 0U, tmp1 = 0U;
@@ -1485,13 +1520,13 @@ error :
 }
 
 /**
-  * @brief  Transmit an amount of data in non-blocking mode with DMA.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @param  pData pointer to data buffer
-  * @param  Size amount of data to be sent
-  * @retval HAL status
-  */
+ * @brief  Transmit an amount of data in non-blocking mode with DMA.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @param  pData pointer to data buffer
+ * @param  Size amount of data to be sent
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Transmit_DMA(SPI_HandleTypeDef *hspi, uint8_t *pData, uint16_t Size)
 {
     HAL_StatusTypeDef errorcode = HAL_OK;
@@ -1627,15 +1662,15 @@ error :
 }
 
 /**
-  * @brief  Receive an amount of data in non-blocking mode with DMA.
-  * @note   In case of MASTER mode and SPI_DIRECTION_2LINES direction, hdmatx shall be defined.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @param  pData pointer to data buffer
-  * @note   When the CRC feature is enabled the pData Length must be Size + 1.
-  * @param  Size amount of data to be sent
-  * @retval HAL status
-  */
+ * @brief  Receive an amount of data in non-blocking mode with DMA.
+ * @note   In case of MASTER mode and SPI_DIRECTION_2LINES direction, hdmatx shall be defined.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @param  pData pointer to data buffer
+ * @note   When the CRC feature is enabled the pData Length must be Size + 1.
+ * @param  Size amount of data to be sent
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Receive_DMA(SPI_HandleTypeDef *hspi, uint8_t *pData, uint16_t Size)
 {
     HAL_StatusTypeDef errorcode = HAL_OK;
@@ -1784,15 +1819,15 @@ error:
 }
 
 /**
-  * @brief  Transmit and Receive an amount of data in non-blocking mode with DMA.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @param  pTxData pointer to transmission data buffer
-  * @param  pRxData pointer to reception data buffer
-  * @note   When the CRC feature is enabled the pRxData Length must be Size + 1
-  * @param  Size amount of data to be sent
-  * @retval HAL status
-  */
+ * @brief  Transmit and Receive an amount of data in non-blocking mode with DMA.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @param  pTxData pointer to transmission data buffer
+ * @param  pRxData pointer to reception data buffer
+ * @note   When the CRC feature is enabled the pRxData Length must be Size + 1
+ * @param  Size amount of data to be sent
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_TransmitReceive_DMA(SPI_HandleTypeDef *hspi, uint8_t *pTxData, uint8_t *pRxData,
         uint16_t Size)
 {
@@ -1964,6 +1999,9 @@ static uint32_t SPI_ConfigDmaXferTask(SPI_HandleTypeDef *hspi, SPI_RtxRequestTyp
     }
     reg_data->top_ctrl2 |= MAKE_REG_VAL(__HAL_SPI_FRM_DAT_SIZE_BIT(hspi, Request->Size), SPI_TOP_CTRL2_SSPRWOTCCM_Msk, SPI_TOP_CTRL2_SSPRWOTCCM_Pos);
     reg_data->top_ctrl2 |= SPI_TOP_CTRL2_SET_RWOT_CYCLE | SPI_TOP_CTRL2_FRM_START;
+    /* keep RX sampling clock inversion configured in HAL_SPI_Init, as this
+       register value is written back to TOP_CTRL2 by DMA for every frame */
+    reg_data->top_ctrl2 |= (hspi->Instance->TOP_CTRL2 & SPI_TOP_CTRL2_INV_RX_CLK);
 
     reg_data->frm_hdr_data = Request->pData[0] + ((uint32_t)Request->pData[1] << 8)
                              + ((uint32_t)Request->pData[2] << 16) + ((uint32_t)Request->pData[3] << 24);
@@ -2162,18 +2200,110 @@ error:
 #endif /* DMA_LINK_LIST_SUPPORT */
 
 /**
-  * @brief  Abort ongoing transfer (blocking mode).
-  * @param  hspi SPI handle.
-  * @note   This procedure could be used for aborting any ongoing transfer (Tx and Rx),
-  *         started in Interrupt or DMA mode.
-  *         This procedure performs following operations :
-  *           - Disable SPI Interrupts (depending of transfer direction)
-  *           - Disable the DMA transfer in the peripheral register (if enabled)
-  *           - Abort DMA transfer by calling HAL_DMA_Abort (in case of transfer in DMA mode)
-  *           - Set handle State to READY
-  * @note   This procedure is executed in blocking mode : when exiting function, Abort is considered as completed.
-  * @retval HAL status
-*/
+ * @brief  Configure SPI DMA mode for tx/rx channels.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure.
+ * @param  TxMode DMA mode for Tx channel.
+ * @param  RxMode DMA mode for Rx channel.
+ * @retval HAL status
+ */
+__HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_DMASetMode(SPI_HandleTypeDef *hspi, uint32_t TxMode, uint32_t RxMode)
+{
+    HAL_StatusTypeDef status;
+
+    if (hspi == NULL)
+    {
+        return HAL_ERROR;
+    }
+
+    HAL_ASSERT(IS_DMA_MODE(TxMode));
+    HAL_ASSERT(IS_DMA_MODE(RxMode));
+
+    if ((hspi->State != HAL_SPI_STATE_READY) && (hspi->State != HAL_SPI_STATE_RESET))
+    {
+        return HAL_BUSY;
+    }
+
+    if ((hspi->hdmatx == NULL) && (hspi->hdmarx == NULL))
+    {
+        return HAL_ERROR;
+    }
+
+    if (hspi->hdmatx != NULL)
+    {
+        if ((hspi->hdmatx->State != HAL_DMA_STATE_READY) &&
+                (hspi->hdmatx->State != HAL_DMA_STATE_RESET))
+        {
+            return HAL_BUSY;
+        }
+
+        hspi->hdmatx->Init.Mode = TxMode;
+        status = HAL_DMA_Init(hspi->hdmatx);
+        if (status != HAL_OK)
+        {
+            return status;
+        }
+    }
+
+    if (hspi->hdmarx != NULL)
+    {
+        if ((hspi->hdmarx->State != HAL_DMA_STATE_READY) &&
+                (hspi->hdmarx->State != HAL_DMA_STATE_RESET))
+        {
+            return HAL_BUSY;
+        }
+
+        hspi->hdmarx->Init.Mode = RxMode;
+        status = HAL_DMA_Init(hspi->hdmarx);
+        if (status != HAL_OK)
+        {
+            return status;
+        }
+    }
+
+    return HAL_OK;
+}
+
+/**
+ * @brief  Receive data with DMA circular mode.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure.
+ * @param  pData pointer to receive buffer.
+ * @param  Size transfer size.
+ * @retval HAL status
+ */
+__HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Receive_DMA_Circular(SPI_HandleTypeDef *hspi, uint8_t *pData, uint16_t Size)
+{
+    HAL_StatusTypeDef status;
+    uint32_t tx_mode = DMA_NORMAL;
+
+    if ((hspi != NULL) &&
+            (hspi->Init.Direction == SPI_DIRECTION_2LINES) &&
+            (hspi->Init.Mode == SPI_MODE_MASTER))
+    {
+        tx_mode = DMA_CIRCULAR;
+    }
+
+    status = HAL_SPI_DMASetMode(hspi, tx_mode, DMA_CIRCULAR);
+    if (status != HAL_OK)
+    {
+        return status;
+    }
+
+    return HAL_SPI_Receive_DMA(hspi, pData, Size);
+}
+
+/**
+ * @brief  Abort ongoing transfer (blocking mode).
+ * @param  hspi SPI handle.
+ * @note   This procedure could be used for aborting any ongoing transfer (Tx and Rx),
+ *         started in Interrupt or DMA mode.
+ *         This procedure performs following operations :
+ *           - Disable SPI Interrupts (depending of transfer direction)
+ *           - Disable the DMA transfer in the peripheral register (if enabled)
+ *           - Abort DMA transfer by calling HAL_DMA_Abort (in case of transfer in DMA mode)
+ *           - Set handle State to READY
+ * @note   This procedure is executed in blocking mode : when exiting function, Abort is considered as completed.
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Abort(SPI_HandleTypeDef *hspi)
 {
     HAL_StatusTypeDef errorcode;
@@ -2321,20 +2451,20 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Abort(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  Abort ongoing transfer (Interrupt mode).
-  * @param  hspi SPI handle.
-  * @note   This procedure could be used for aborting any ongoing transfer (Tx and Rx),
-  *         started in Interrupt or DMA mode.
-  *         This procedure performs following operations :
-  *           - Disable SPI Interrupts (depending of transfer direction)
-  *           - Disable the DMA transfer in the peripheral register (if enabled)
-  *           - Abort DMA transfer by calling HAL_DMA_Abort_IT (in case of transfer in DMA mode)
-  *           - Set handle State to READY
-  *           - At abort completion, call user abort complete callback
-  * @note   This procedure is executed in Interrupt mode, meaning that abort procedure could be
-  *         considered as completed only when user abort complete callback is executed (not when exiting function).
-  * @retval HAL status
-*/
+ * @brief  Abort ongoing transfer (Interrupt mode).
+ * @param  hspi SPI handle.
+ * @note   This procedure could be used for aborting any ongoing transfer (Tx and Rx),
+ *         started in Interrupt or DMA mode.
+ *         This procedure performs following operations :
+ *           - Disable SPI Interrupts (depending of transfer direction)
+ *           - Disable the DMA transfer in the peripheral register (if enabled)
+ *           - Abort DMA transfer by calling HAL_DMA_Abort_IT (in case of transfer in DMA mode)
+ *           - Set handle State to READY
+ *           - At abort completion, call user abort complete callback
+ * @note   This procedure is executed in Interrupt mode, meaning that abort procedure could be
+ *         considered as completed only when user abort complete callback is executed (not when exiting function).
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Abort_IT(SPI_HandleTypeDef *hspi)
 {
     HAL_StatusTypeDef errorcode;
@@ -2529,11 +2659,11 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_Abort_IT(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  Pause the DMA Transfer.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for the specified SPI module.
-  * @retval HAL status
-  */
+ * @brief  Pause the DMA Transfer.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for the specified SPI module.
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_DMAPause(SPI_HandleTypeDef *hspi)
 {
     /* Process Locked */
@@ -2549,11 +2679,11 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_DMAPause(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  Resume the DMA Transfer.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for the specified SPI module.
-  * @retval HAL status
-  */
+ * @brief  Resume the DMA Transfer.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for the specified SPI module.
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_DMAResume(SPI_HandleTypeDef *hspi)
 {
     /* Process Locked */
@@ -2569,11 +2699,11 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_DMAResume(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief Stop the DMA Transfer.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for the specified SPI module.
-  * @retval HAL status
-  */
+ * @brief Stop the DMA Transfer.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for the specified SPI module.
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_DMAStop(SPI_HandleTypeDef *hspi)
 {
     /* The Lock is not implemented on this API to allow the user application
@@ -2600,11 +2730,11 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_SPI_DMAStop(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  Handle SPI interrupt request.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for the specified SPI module.
-  * @retval None
-  */
+ * @brief  Handle SPI interrupt request.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for the specified SPI module.
+ * @retval None
+ */
 __HAL_ROM_USED void HAL_SPI_IRQHandler(SPI_HandleTypeDef *hspi)
 {
     uint32_t itsource = hspi->Instance->INTE;
@@ -2737,11 +2867,11 @@ __HAL_ROM_USED void HAL_SPI_IRQHandler(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief Tx Transfer completed callback.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief Tx Transfer completed callback.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 __weak void HAL_SPI_TxCpltCallback(SPI_HandleTypeDef *hspi)
 {
     /* Prevent unused argument(s) compilation warning */
@@ -2753,11 +2883,11 @@ __weak void HAL_SPI_TxCpltCallback(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief Rx Transfer completed callback.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief Rx Transfer completed callback.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 __weak void HAL_SPI_RxCpltCallback(SPI_HandleTypeDef *hspi)
 {
     /* Prevent unused argument(s) compilation warning */
@@ -2769,11 +2899,11 @@ __weak void HAL_SPI_RxCpltCallback(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief Tx and Rx Transfer completed callback.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief Tx and Rx Transfer completed callback.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 __weak void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
 {
     /* Prevent unused argument(s) compilation warning */
@@ -2785,11 +2915,11 @@ __weak void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief Tx Half Transfer completed callback.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief Tx Half Transfer completed callback.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 __weak void HAL_SPI_TxHalfCpltCallback(SPI_HandleTypeDef *hspi)
 {
     /* Prevent unused argument(s) compilation warning */
@@ -2801,11 +2931,11 @@ __weak void HAL_SPI_TxHalfCpltCallback(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief Rx Half Transfer completed callback.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief Rx Half Transfer completed callback.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 __weak void HAL_SPI_RxHalfCpltCallback(SPI_HandleTypeDef *hspi)
 {
     /* Prevent unused argument(s) compilation warning */
@@ -2817,11 +2947,11 @@ __weak void HAL_SPI_RxHalfCpltCallback(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief Tx and Rx Half Transfer callback.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief Tx and Rx Half Transfer callback.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 __weak void HAL_SPI_TxRxHalfCpltCallback(SPI_HandleTypeDef *hspi)
 {
     /* Prevent unused argument(s) compilation warning */
@@ -2833,11 +2963,11 @@ __weak void HAL_SPI_TxRxHalfCpltCallback(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief SPI error callback.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief SPI error callback.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 __weak void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi)
 {
     /* Prevent unused argument(s) compilation warning */
@@ -2852,10 +2982,10 @@ __weak void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  SPI Abort Complete callback.
-  * @param  hspi SPI handle.
-  * @retval None
-  */
+ * @brief  SPI Abort Complete callback.
+ * @param  hspi SPI handle.
+ * @retval None
+ */
 __weak void HAL_SPI_AbortCpltCallback(SPI_HandleTypeDef *hspi)
 {
     /* Prevent unused argument(s) compilation warning */
@@ -2867,12 +2997,12 @@ __weak void HAL_SPI_AbortCpltCallback(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @}
-  */
+ * @}
+ */
 
 /** @defgroup SPI_Exported_Functions_Group3 Peripheral State and Errors functions
-  * @brief   SPI control functions
-  *
+ * @brief   SPI control functions
+ *
 @verbatim
  ===============================================================================
                       ##### Peripheral State and Errors functions #####
@@ -2882,15 +3012,15 @@ __weak void HAL_SPI_AbortCpltCallback(SPI_HandleTypeDef *hspi)
      (+) HAL_SPI_GetState() API can be helpful to check in run-time the state of the SPI peripheral
      (+) HAL_SPI_GetError() check in run-time Errors occurring during communication
 @endverbatim
-  * @{
-  */
+ * @{
+ */
 
 /**
-  * @brief  Return the SPI handle state.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval SPI state
-  */
+ * @brief  Return the SPI handle state.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval SPI state
+ */
 __HAL_ROM_USED HAL_SPI_StateTypeDef HAL_SPI_GetState(SPI_HandleTypeDef *hspi)
 {
     /* Return SPI handle state */
@@ -2898,11 +3028,11 @@ __HAL_ROM_USED HAL_SPI_StateTypeDef HAL_SPI_GetState(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  Return the SPI error code.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval SPI error code in bitmap format
-  */
+ * @brief  Return the SPI error code.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval SPI error code in bitmap format
+ */
 __HAL_ROM_USED uint32_t HAL_SPI_GetError(SPI_HandleTypeDef *hspi)
 {
     /* Return SPI ErrorCode */
@@ -2910,24 +3040,24 @@ __HAL_ROM_USED uint32_t HAL_SPI_GetError(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @}
-  */
+ * @}
+ */
 
 /**
-  * @}
-  */
+ * @}
+ */
 
 /** @addtogroup SPI_Private_Functions
-  * @brief   Private functions
-  * @{
-  */
+ * @brief   Private functions
+ * @{
+ */
 
 /**
-  * @brief DMA SPI transmit process complete callback.
-  * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
-  *               the configuration information for the specified DMA module.
-  * @retval None
-  */
+ * @brief DMA SPI transmit process complete callback.
+ * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
+ *               the configuration information for the specified DMA module.
+ * @retval None
+ */
 static void SPI_DMATransmitCplt(DMA_HandleTypeDef *hdma)
 {
     SPI_HandleTypeDef *hspi = (SPI_HandleTypeDef *)((DMA_HandleTypeDef *)hdma)->Parent;
@@ -2967,11 +3097,11 @@ static void SPI_DMATransmitCplt(DMA_HandleTypeDef *hdma)
 }
 
 /**
-  * @brief DMA SPI receive process complete callback.
-  * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
-  *               the configuration information for the specified DMA module.
-  * @retval None
-  */
+ * @brief DMA SPI receive process complete callback.
+ * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
+ *               the configuration information for the specified DMA module.
+ * @retval None
+ */
 static void SPI_DMAReceiveCplt(DMA_HandleTypeDef *hdma)
 {
     SPI_HandleTypeDef *hspi = (SPI_HandleTypeDef *)((DMA_HandleTypeDef *)hdma)->Parent;
@@ -3056,11 +3186,11 @@ static void SPI_DMAReceiveCplt(DMA_HandleTypeDef *hdma)
 }
 
 /**
-  * @brief  DMA SPI transmit receive process complete callback.
-  * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
-  *               the configuration information for the specified DMA module.
-  * @retval None
-  */
+ * @brief  DMA SPI transmit receive process complete callback.
+ * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
+ *               the configuration information for the specified DMA module.
+ * @retval None
+ */
 static void SPI_DMATransmitReceiveCplt(DMA_HandleTypeDef *hdma)
 {
     SPI_HandleTypeDef *hspi = (SPI_HandleTypeDef *)((DMA_HandleTypeDef *)hdma)->Parent;
@@ -3161,11 +3291,11 @@ static void SPI_DMATransmitReceiveMultipleCplt(DMA_HandleTypeDef *hdma)
 
 
 /**
-  * @brief  DMA SPI half transmit process complete callback.
-  * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
-  *               the configuration information for the specified DMA module.
-  * @retval None
-  */
+ * @brief  DMA SPI half transmit process complete callback.
+ * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
+ *               the configuration information for the specified DMA module.
+ * @retval None
+ */
 static void SPI_DMAHalfTransmitCplt(DMA_HandleTypeDef *hdma)
 {
     SPI_HandleTypeDef *hspi = (SPI_HandleTypeDef *)((DMA_HandleTypeDef *)hdma)->Parent;
@@ -3174,11 +3304,11 @@ static void SPI_DMAHalfTransmitCplt(DMA_HandleTypeDef *hdma)
 }
 
 /**
-  * @brief  DMA SPI half receive process complete callback
-  * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
-  *               the configuration information for the specified DMA module.
-  * @retval None
-  */
+ * @brief  DMA SPI half receive process complete callback
+ * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
+ *               the configuration information for the specified DMA module.
+ * @retval None
+ */
 static void SPI_DMAHalfReceiveCplt(DMA_HandleTypeDef *hdma)
 {
     SPI_HandleTypeDef *hspi = (SPI_HandleTypeDef *)((DMA_HandleTypeDef *)hdma)->Parent;
@@ -3187,11 +3317,11 @@ static void SPI_DMAHalfReceiveCplt(DMA_HandleTypeDef *hdma)
 }
 
 /**
-  * @brief  DMA SPI half transmit receive process complete callback.
-  * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
-  *               the configuration information for the specified DMA module.
-  * @retval None
-  */
+ * @brief  DMA SPI half transmit receive process complete callback.
+ * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
+ *               the configuration information for the specified DMA module.
+ * @retval None
+ */
 static void SPI_DMAHalfTransmitReceiveCplt(DMA_HandleTypeDef *hdma)
 {
     SPI_HandleTypeDef *hspi = (SPI_HandleTypeDef *)((DMA_HandleTypeDef *)hdma)->Parent;
@@ -3200,11 +3330,11 @@ static void SPI_DMAHalfTransmitReceiveCplt(DMA_HandleTypeDef *hdma)
 }
 
 /**
-  * @brief  DMA SPI communication error callback.
-  * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
-  *               the configuration information for the specified DMA module.
-  * @retval None
-  */
+ * @brief  DMA SPI communication error callback.
+ * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
+ *               the configuration information for the specified DMA module.
+ * @retval None
+ */
 static void SPI_DMAError(DMA_HandleTypeDef *hdma)
 {
     SPI_HandleTypeDef *hspi = (SPI_HandleTypeDef *)((DMA_HandleTypeDef *)hdma)->Parent;
@@ -3215,11 +3345,11 @@ static void SPI_DMAError(DMA_HandleTypeDef *hdma)
 }
 
 /**
-  * @brief  DMA SPI communication abort callback, when initiated by HAL services on Error
-  *         (To be called at end of DMA Abort procedure following error occurrence).
-  * @param  hdma DMA handle.
-  * @retval None
-  */
+ * @brief  DMA SPI communication abort callback, when initiated by HAL services on Error
+ *         (To be called at end of DMA Abort procedure following error occurrence).
+ * @param  hdma DMA handle.
+ * @retval None
+ */
 static void SPI_DMAAbortOnError(DMA_HandleTypeDef *hdma)
 {
     SPI_HandleTypeDef *hspi = (SPI_HandleTypeDef *)((DMA_HandleTypeDef *)hdma)->Parent;
@@ -3231,13 +3361,13 @@ static void SPI_DMAAbortOnError(DMA_HandleTypeDef *hdma)
 
 #if 0
 /**
-  * @brief  DMA SPI Tx communication abort callback, when initiated by user
-  *         (To be called at end of DMA Tx Abort procedure following user abort request).
-  * @note   When this callback is executed, User Abort complete call back is called only if no
-  *         Abort still ongoing for Rx DMA Handle.
-  * @param  hdma DMA handle.
-  * @retval None
-  */
+ * @brief  DMA SPI Tx communication abort callback, when initiated by user
+ *         (To be called at end of DMA Tx Abort procedure following user abort request).
+ * @note   When this callback is executed, User Abort complete call back is called only if no
+ *         Abort still ongoing for Rx DMA Handle.
+ * @param  hdma DMA handle.
+ * @retval None
+ */
 static void SPI_DMATxAbortCallback(DMA_HandleTypeDef *hdma)
 {
     SPI_HandleTypeDef *hspi = (SPI_HandleTypeDef *)((DMA_HandleTypeDef *)hdma)->Parent;
@@ -3290,13 +3420,13 @@ static void SPI_DMATxAbortCallback(DMA_HandleTypeDef *hdma)
 }
 
 /**
-  * @brief  DMA SPI Rx communication abort callback, when initiated by user
-  *         (To be called at end of DMA Rx Abort procedure following user abort request).
-  * @note   When this callback is executed, User Abort complete call back is called only if no
-  *         Abort still ongoing for Tx DMA Handle.
-  * @param  hdma DMA handle.
-  * @retval None
-  */
+ * @brief  DMA SPI Rx communication abort callback, when initiated by user
+ *         (To be called at end of DMA Rx Abort procedure following user abort request).
+ * @note   When this callback is executed, User Abort complete call back is called only if no
+ *         Abort still ongoing for Tx DMA Handle.
+ * @param  hdma DMA handle.
+ * @retval None
+ */
 static void SPI_DMARxAbortCallback(DMA_HandleTypeDef *hdma)
 {
     SPI_HandleTypeDef *hspi = (SPI_HandleTypeDef *)((DMA_HandleTypeDef *)hdma)->Parent;
@@ -3351,11 +3481,11 @@ static void SPI_DMARxAbortCallback(DMA_HandleTypeDef *hdma)
 #endif
 
 /**
-  * @brief  Rx 8-bit handler for Transmit and Receive in Interrupt mode.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Rx 8-bit handler for Transmit and Receive in Interrupt mode.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_2linesRxISR_8BIT(struct __SPI_HandleTypeDef *hspi)
 {
 #if 0
@@ -3401,11 +3531,11 @@ static void SPI_2linesRxISR_8BIT(struct __SPI_HandleTypeDef *hspi)
 
 #if (USE_SPI_CRC != 0U)
 /**
-  * @brief  Rx 8-bit handler for Transmit and Receive in Interrupt mode.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Rx 8-bit handler for Transmit and Receive in Interrupt mode.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_2linesRxISR_8BITCRC(struct __SPI_HandleTypeDef *hspi)
 {
     __IO uint8_t tmpreg = 0U;
@@ -3433,11 +3563,11 @@ static void SPI_2linesRxISR_8BITCRC(struct __SPI_HandleTypeDef *hspi)
 #endif /* USE_SPI_CRC */
 
 /**
-  * @brief  Tx 8-bit handler for Transmit and Receive in Interrupt mode.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Tx 8-bit handler for Transmit and Receive in Interrupt mode.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_2linesTxISR_8BIT(struct __SPI_HandleTypeDef *hspi)
 {
 #if 0
@@ -3481,11 +3611,11 @@ static void SPI_2linesTxISR_8BIT(struct __SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  Rx 16-bit handler for Transmit and Receive in Interrupt mode.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Rx 16-bit handler for Transmit and Receive in Interrupt mode.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_2linesRxISR_16BIT(struct __SPI_HandleTypeDef *hspi)
 {
     /* Receive data in 16 Bit mode */
@@ -3515,11 +3645,11 @@ static void SPI_2linesRxISR_16BIT(struct __SPI_HandleTypeDef *hspi)
 
 #if (USE_SPI_CRC != 0U)
 /**
-  * @brief  Manage the CRC 16-bit receive for Transmit and Receive in Interrupt mode.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Manage the CRC 16-bit receive for Transmit and Receive in Interrupt mode.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_2linesRxISR_16BITCRC(struct __SPI_HandleTypeDef *hspi)
 {
     /* Receive data in 16 Bit mode */
@@ -3539,11 +3669,11 @@ static void SPI_2linesRxISR_16BITCRC(struct __SPI_HandleTypeDef *hspi)
 #endif /* USE_SPI_CRC */
 
 /**
-  * @brief  Tx 16-bit handler for Transmit and Receive in Interrupt mode.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Tx 16-bit handler for Transmit and Receive in Interrupt mode.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_2linesTxISR_16BIT(struct __SPI_HandleTypeDef *hspi)
 {
     /* Transmit data in 16 Bit mode */
@@ -3589,11 +3719,11 @@ static void SPI_2linesTxISR_16BIT(struct __SPI_HandleTypeDef *hspi)
 
 #if (USE_SPI_CRC != 0U)
 /**
-  * @brief  Manage the CRC 8-bit receive in Interrupt context.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Manage the CRC 8-bit receive in Interrupt context.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_RxISR_8BITCRC(struct __SPI_HandleTypeDef *hspi)
 {
     __IO uint8_t tmpreg = 0U;
@@ -3614,11 +3744,11 @@ static void SPI_RxISR_8BITCRC(struct __SPI_HandleTypeDef *hspi)
 #endif /* USE_SPI_CRC */
 
 /**
-  * @brief  Manage the receive 8-bit in Interrupt context.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Manage the receive 8-bit in Interrupt context.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_RxISR_8BIT(struct __SPI_HandleTypeDef *hspi)
 {
     *hspi->pRxBuffPtr++ = (*(__IO uint8_t *)&hspi->Instance->DATA);
@@ -3664,11 +3794,11 @@ static void SPI_RxISR_8BIT(struct __SPI_HandleTypeDef *hspi)
 
 #if (USE_SPI_CRC != 0U)
 /**
-  * @brief  Manage the CRC 16-bit receive in Interrupt context.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Manage the CRC 16-bit receive in Interrupt context.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_RxISR_16BITCRC(struct __SPI_HandleTypeDef *hspi)
 {
     __IO uint16_t tmpreg = 0U;
@@ -3687,11 +3817,11 @@ static void SPI_RxISR_16BITCRC(struct __SPI_HandleTypeDef *hspi)
 #endif /* USE_SPI_CRC */
 
 /**
-  * @brief  Manage the 16-bit receive in Interrupt context.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Manage the 16-bit receive in Interrupt context.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_RxISR_16BIT(struct __SPI_HandleTypeDef *hspi)
 {
     *((uint16_t *)hspi->pRxBuffPtr) = hspi->Instance->DATA;
@@ -3738,11 +3868,11 @@ static void SPI_RxISR_16BIT(struct __SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  Handle the data 8-bit transmit in Interrupt mode.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Handle the data 8-bit transmit in Interrupt mode.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_TxISR_8BIT(struct __SPI_HandleTypeDef *hspi)
 {
     *(__IO uint8_t *)&hspi->Instance->DATA = (*hspi->pTxBuffPtr++);
@@ -3762,11 +3892,11 @@ static void SPI_TxISR_8BIT(struct __SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  Handle the data 16-bit transmit in Interrupt mode.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Handle the data 16-bit transmit in Interrupt mode.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_TxISR_16BIT(struct __SPI_HandleTypeDef *hspi)
 {
     /* Transmit data in 16 Bit mode */
@@ -3788,15 +3918,15 @@ static void SPI_TxISR_16BIT(struct __SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief Handle SPI Communication Timeout.
-  * @param hspi pointer to a SPI_HandleTypeDef structure that contains
-  *              the configuration information for SPI module.
-  * @param Flag SPI flag to check
-  * @param State flag state to check
-  * @param Timeout Timeout duration
-  * @param Tickstart tick start value
-  * @retval HAL status
-  */
+ * @brief Handle SPI Communication Timeout.
+ * @param hspi pointer to a SPI_HandleTypeDef structure that contains
+ *              the configuration information for SPI module.
+ * @param Flag SPI flag to check
+ * @param State flag state to check
+ * @param Timeout Timeout duration
+ * @param Tickstart tick start value
+ * @retval HAL status
+ */
 static HAL_StatusTypeDef SPI_WaitFlagStateUntilTimeout(SPI_HandleTypeDef *hspi, uint32_t Flag, uint32_t State,
         uint32_t Timeout, uint32_t Tickstart)
 {
@@ -3835,15 +3965,15 @@ static HAL_StatusTypeDef SPI_WaitFlagStateUntilTimeout(SPI_HandleTypeDef *hspi, 
 }
 
 /**
-  * @brief Handle SPI FIFO Communication Timeout.
-  * @param hspi pointer to a SPI_HandleTypeDef structure that contains
-  *              the configuration information for SPI module.
-  * @param Fifo Fifo to check
-  * @param State Fifo state to check
-  * @param Timeout Timeout duration
-  * @param Tickstart tick start value
-  * @retval HAL status
-  */
+ * @brief Handle SPI FIFO Communication Timeout.
+ * @param hspi pointer to a SPI_HandleTypeDef structure that contains
+ *              the configuration information for SPI module.
+ * @param Fifo Fifo to check
+ * @param State Fifo state to check
+ * @param Timeout Timeout duration
+ * @param Tickstart tick start value
+ * @retval HAL status
+ */
 static HAL_StatusTypeDef SPI_WaitFifoStateUntilTimeout(SPI_HandleTypeDef *hspi, uint32_t Fifo, uint32_t State,
         uint32_t Timeout, uint32_t Tickstart)
 {
@@ -3891,13 +4021,13 @@ static HAL_StatusTypeDef SPI_WaitFifoStateUntilTimeout(SPI_HandleTypeDef *hspi, 
 }
 
 /**
-  * @brief  Handle the check of the RX transaction complete.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @param  Timeout Timeout duration
-  * @param  Tickstart tick start value
-  * @retval HAL status
-  */
+ * @brief  Handle the check of the RX transaction complete.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @param  Timeout Timeout duration
+ * @param  Tickstart tick start value
+ * @retval HAL status
+ */
 static HAL_StatusTypeDef SPI_EndRxTransaction(SPI_HandleTypeDef *hspi,  uint32_t Timeout, uint32_t Tickstart)
 {
     SPI_PRINTF("SPI_EndRxTransaction %x \r\n", hspi);
@@ -3941,12 +4071,12 @@ static HAL_StatusTypeDef SPI_EndRxTransaction(SPI_HandleTypeDef *hspi,  uint32_t
 }
 
 /**
-  * @brief  Handle the check of the RXTX or TX transaction complete.
-  * @param  hspi SPI handle
-  * @param  Timeout Timeout duration
-  * @param  Tickstart tick start value
-  * @retval HAL status
-  */
+ * @brief  Handle the check of the RXTX or TX transaction complete.
+ * @param  hspi SPI handle
+ * @param  Timeout Timeout duration
+ * @param  Tickstart tick start value
+ * @retval HAL status
+ */
 static HAL_StatusTypeDef SPI_EndRxTxTransaction(SPI_HandleTypeDef *hspi, uint32_t Timeout, uint32_t Tickstart)
 {
     SPI_PRINTF("SPI_EndRxTxTransaction %x \r\n", hspi);
@@ -3975,11 +4105,11 @@ static HAL_StatusTypeDef SPI_EndRxTxTransaction(SPI_HandleTypeDef *hspi, uint32_
 }
 
 /**
-  * @brief  Handle the end of the RXTX transaction.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Handle the end of the RXTX transaction.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_CloseRxTx_ISR(SPI_HandleTypeDef *hspi)
 {
     uint32_t tickstart = 0U;
@@ -4034,11 +4164,11 @@ static void SPI_CloseRxTx_ISR(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  Handle the end of the RX transaction.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Handle the end of the RX transaction.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_CloseRx_ISR(SPI_HandleTypeDef *hspi)
 {
     SPI_PRINTF("SPI_CloseRx_ISR %x \r\n", hspi);
@@ -4078,11 +4208,11 @@ static void SPI_CloseRx_ISR(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  Handle the end of the TX transaction.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Handle the end of the TX transaction.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_CloseTx_ISR(SPI_HandleTypeDef *hspi)
 {
     uint32_t tickstart = 0U;
@@ -4118,11 +4248,11 @@ static void SPI_CloseTx_ISR(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  Handle abort a Rx transaction.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Handle abort a Rx transaction.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_AbortRx_ISR(SPI_HandleTypeDef *hspi)
 {
     __IO uint32_t count;
@@ -4164,11 +4294,11 @@ static void SPI_AbortRx_ISR(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @brief  Handle abort a Tx or Rx/Tx transaction.
-  * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
-  *               the configuration information for SPI module.
-  * @retval None
-  */
+ * @brief  Handle abort a Tx or Rx/Tx transaction.
+ * @param  hspi pointer to a SPI_HandleTypeDef structure that contains
+ *               the configuration information for SPI module.
+ * @retval None
+ */
 static void SPI_AbortTx_ISR(SPI_HandleTypeDef *hspi)
 {
     __IO uint32_t count;
@@ -4223,15 +4353,15 @@ static uint8_t SPI_GetIdx(SPI_HandleTypeDef *hspi)
 }
 
 /**
-  * @}
-  */
+ * @}
+ */
 
 #endif /* HAL_SPI_MODULE_ENABLED */
 
 /**
-  * @}
-  */
+ * @}
+ */
 
 /**
-  * @}
-  */
+ * @}
+ */

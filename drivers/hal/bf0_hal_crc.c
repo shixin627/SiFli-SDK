@@ -9,12 +9,12 @@
 #include "bf0_hal_crc.h"
 
 /** @addtogroup BF0_HAL_Driver
-  * @{
-  */
+ * @{
+ */
 
 /** @addtogroup CRC
-  * @{
-  */
+ * @{
+ */
 
 #if defined(HAL_CRC_MODULE_ENABLED)||defined(_SIFLI_DOXYGEN_)
 
@@ -55,8 +55,8 @@ static const crc_config g_crc_config[] =
 /* Exported functions --------------------------------------------------------*/
 
 /** @addtogroup CRC_Exported_Functions
-  * @{
-  */
+ * @{
+ */
 
 /** @addtogroup CRC_Exported_Functions_Group1
  *  @brief   Initialization and de-initialization functions
@@ -93,6 +93,24 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_CRC_Init(CRC_HandleTypeDef *hcrc)
 
     /* Change CRC peripheral state */
     hcrc->State = HAL_CRC_STATE_BUSY;
+
+#if defined(hwp_crc1)
+    if (hcrc->Instance == hwp_crc1)
+    {
+        HAL_RCC_EnableModule(RCC_MOD_CRC1);
+    }
+#if defined(hwp_crc2)
+    else if (hcrc->Instance == hwp_crc2)
+    {
+        HAL_RCC_EnableModule(RCC_MOD_CRC2);
+    }
+#endif
+#elif defined(hwp_crc)
+    if (hcrc->Instance == hwp_crc)
+    {
+        HAL_RCC_EnableModule(RCC_MOD_CRC);
+    }
+#endif
 
     /* calculate CRC-32 */
     hcrc->Instance->CR = (HAL_CRC_POLYSIZE_32 << CRC_CR_POLYSIZE_Pos) | (HAL_CRC_DATASIZE_32 << CRC_CR_DATASIZE_Pos) | CRC_CR_REV_OUT | (1 << CRC_CR_REV_IN_Pos);
@@ -154,8 +172,8 @@ __weak void HAL_CRC_MspDeInit(CRC_HandleTypeDef *hcrc)
 }
 
 /**
-  * @}
-  */
+ * @}
+ */
 
 
 __HAL_ROM_USED uint32_t HAL_CRC_Accumulate(CRC_HandleTypeDef *hcrc, uint8_t *pBuffer, uint32_t BufferLength)
@@ -172,11 +190,18 @@ __HAL_ROM_USED uint32_t HAL_CRC_Accumulate(CRC_HandleTypeDef *hcrc, uint8_t *pBu
     /* Change CRC peripheral state */
     hcrc->State = HAL_CRC_STATE_BUSY;
 
+    if (BufferLength == 0U || pBuffer == NULL)
+    {
+        goto __EXIT;
+    }
+
     data = 0;
     if (((uint32_t)(pBuffer)) & 3)                                  // First few bytes if not word aligned
     {
-        int cnt = 4 - (((uint32_t)(pBuffer)) & 3);
-        for (index = 0; index < (uint32_t)cnt; index++, size++)
+        uint32_t cnt = 4U - (((uint32_t)(pBuffer)) & 3U);
+        if (cnt > BufferLength)
+            cnt = BufferLength;
+        for (index = 0; index < cnt; index++, size++)
         {
             uint32_t t = (uint32_t)pBuffer[index];
             t <<= (8 * index);
@@ -190,12 +215,12 @@ __HAL_ROM_USED uint32_t HAL_CRC_Accumulate(CRC_HandleTypeDef *hcrc, uint8_t *pBu
         while (0 == (hcrc->Instance->SR & CRC_SR_DONE));
     }
 
-    hcrc->Instance->CR |= (HAL_CRC_DATASIZE_32 << CRC_CR_DATASIZE_Pos);
+    hcrc->Instance->CR = cr | (HAL_CRC_DATASIZE_32 << CRC_CR_DATASIZE_Pos);
 #if 0
     LOG_D("index=%d, BufferLength=0x%x\n", index, BufferLength);
 #endif
     /* Enter Data to the CRC calculator */
-    for (; index < BufferLength - 3; index += 4)
+    for (; (BufferLength - index) >= 4U; index += 4U)
     {
         hcrc->Instance->DR = *(uint32_t *)(&(pBuffer[index]));
         while (0 == (hcrc->Instance->SR & CRC_SR_DONE));
@@ -219,6 +244,7 @@ __HAL_ROM_USED uint32_t HAL_CRC_Accumulate(CRC_HandleTypeDef *hcrc, uint8_t *pBu
         hcrc->Instance->DR = data;
         while (0 == (hcrc->Instance->SR & CRC_SR_DONE));
     }
+__EXIT:
     /* Change CRC peripheral state */
     hcrc->State = HAL_CRC_STATE_READY;
 
@@ -259,8 +285,8 @@ __HAL_ROM_USED void HAL_CRC_Setmode_Customized(CRC_HandleTypeDef *hcrc, uint32_t
 }
 
 /**
-  * @}
-  */
+ * @}
+ */
 
 /** @addtogroup CRC_Exported_Functions_Group3
  *  @brief   Peripheral State functions
@@ -278,29 +304,29 @@ __HAL_ROM_USED void HAL_CRC_Setmode_Customized(CRC_HandleTypeDef *hcrc, uint32_t
   */
 
 /**
-  * @brief  Returns the CRC state.
-  * @param  hcrc pointer to a CRC_HandleTypeDef structure that contains
-  *         the configuration information for CRC
-  * @retval HAL state
-  */
+ * @brief  Returns the CRC state.
+ * @param  hcrc pointer to a CRC_HandleTypeDef structure that contains
+ *         the configuration information for CRC
+ * @retval HAL state
+ */
 __HAL_ROM_USED HAL_CRC_StateTypeDef HAL_CRC_GetState(CRC_HandleTypeDef *hcrc)
 {
     return hcrc->State;
 }
 
 /**
-  * @}
-  */
+ * @}
+ */
 
 /**
-  * @}
-  */
+ * @}
+ */
 
 #endif /* HAL_CRC_MODULE_ENABLED */
 /**
-  * @}
-  */
+ * @}
+ */
 
 /**
-  * @}
-  */
+ * @}
+ */

@@ -11,7 +11,7 @@
 #include "drv_log.h"
 #include "drv_gpio.h"
 #include "bf0_hal.h"
-
+#include "bf0_mbox_common.h"
 #ifdef BSP_USING_PM
     #include "bf0_pm.h"
 #endif /* BSP_USING_PM */
@@ -19,6 +19,8 @@
 #ifndef LXT_LP_CYCLE
     #define LXT_LP_CYCLE 200
 #endif
+
+#define TICK_COMPENSATION_ENABLED
 
 /** @addtogroup bsp_driver Driver IO
   * @{
@@ -183,10 +185,10 @@ __ROM_USED int rt_in_system_heap(void *ptr)
 void SysTick_Handler(void)
 {
     uint32_t pin_wsr;
-#ifdef BSP_USING_PM
+#ifdef TICK_COMPENSATION_ENABLED
     rt_tick_t old_tick;
     rt_tick_t new_tick;
-#endif /* BSP_USING_PM */
+#endif /* TICK_COMPENSATION_ENABLED */
 
 #ifdef HAL_RISCV_MODULE_ENABLED
     // Reload timer
@@ -221,11 +223,15 @@ void SysTick_Handler(void)
 
     /* hal tick is not used, don't compensate */
     HAL_IncTick();
-#if defined(BSP_USING_PM)
+#ifdef TICK_COMPENSATION_ENABLED
     old_tick = rt_tick_get();
 
 #ifdef SOC_BF0_HCPU
+#if defined(SF32LB52X) || defined(SF32LB57X)
+    if (true) /* PMU is by HPSYS side on 52x and 57x */
+#else
     if (HAL_HPAON_IS_LP_ACTIVE() && HAL_HPAON_IS_HP2LP_REQ_ACTIVE())
+#endif /* SF32LB52X || SF32LB57X */
 #else
 #if defined(SF32LB52X) || defined(SF32LB57X)
 //TODO: LCPU cannot access PMU when HCPU is in sleep
@@ -256,13 +262,13 @@ void SysTick_Handler(void)
             rt_tick_increase();
             rt_tick_increase();
             /* update last_latch_tick as rt_tick is not updated as expected */
-            pm_set_last_latch_tick(old_tick + 2);
+            sf_set_last_latch_tick(old_tick + 2);
             //rt_tick_increase_by_step(new_tick - old_tick);
         }
     }
 #else
     rt_tick_increase();
-#endif /* BSP_USING_PM */
+#endif /* TICK_COMPENSATION_ENABLED */
 
     /* leave interrupt */
     rt_interrupt_leave();
@@ -894,12 +900,12 @@ void HAL_RCC_MspInit(void)
     HAL_RCC_DisableModule(RCC_MOD_I2C3);
 #endif /* !BSP_USING_I2C3 */
 
-#if !defined(BSP_USING_GPTIM1) && !defined(BSP_USING_PWMT1)
+#if !defined(BSP_USING_GPTIM1) && !defined(BSP_USING_PWMT1) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM1)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM1);
-#endif /* !BSP_USING_GPTIM1 */
-#if !defined(BSP_USING_GPTIM2) && !defined(BSP_USING_PWMT2)
+#endif /* !BSP_USING_GPTIM1 && !BSP_USING_INPUT_CAPTURE_GPTIM1 */
+#if !defined(BSP_USING_GPTIM2) && !defined(BSP_USING_PWMT2) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM2)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM2);
-#endif /* !BSP_USING_GPTIM2 */
+#endif /* !BSP_USING_GPTIM2 && !BSP_USING_INPUT_CAPTURE_GPTIM2 */
 
 #ifndef BSP_USING_BTIM1
     HAL_RCC_DisableModule(RCC_MOD_BTIM1);
@@ -987,15 +993,15 @@ void HAL_RCC_MspInit(void)
     HAL_RCC_DisableModule(RCC_MOD_I2C6);
 #endif /* !BSP_USING_I2C6 */
 
-#if !defined(BSP_USING_GPTIM3) && !defined(BSP_USING_PWMT3)
+#if !defined(BSP_USING_GPTIM3) && !defined(BSP_USING_PWMT3) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM3)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM3);
-#endif /* !BSP_USING_GPTIM3 */
-#if !defined(BSP_USING_GPTIM4) && !defined(BSP_USING_PWMT4)
+#endif /* !BSP_USING_GPTIM3 && !BSP_USING_INPUT_CAPTURE_GPTIM3 */
+#if !defined(BSP_USING_GPTIM4) && !defined(BSP_USING_PWMT4) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM4)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM4);
-#endif /* !BSP_USING_GPTIM4 */
-#if !defined(BSP_USING_GPTIM5) && !defined(BSP_USING_PWMT5)
+#endif /* !BSP_USING_GPTIM4 && !BSP_USING_INPUT_CAPTURE_GPTIM4 */
+#if !defined(BSP_USING_GPTIM5) && !defined(BSP_USING_PWMT5) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM5)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM5);
-#endif /* !BSP_USING_GPTIM5 */
+#endif /* !BSP_USING_GPTIM5 && !BSP_USING_INPUT_CAPTURE_GPTIM5 */
 
 #ifndef BSP_USING_BTIM3
     HAL_RCC_DisableModule(RCC_MOD_BTIM3);
@@ -1051,12 +1057,12 @@ void HAL_RCC_MspInit(void)
     HAL_RCC_DisableModule(RCC_MOD_I2C4);
 #endif /* !BSP_USING_I2C4 */
 
-#if !defined(BSP_USING_GPTIM1) && !defined(BSP_USING_PWMT1)
+#if !defined(BSP_USING_GPTIM1) && !defined(BSP_USING_PWMT1) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM1)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM1);
-#endif /* !BSP_USING_GPTIM1 */
-#if !defined(BSP_USING_GPTIM2) && !defined(BSP_USING_PWMT2)
+#endif /* !BSP_USING_GPTIM1 && !BSP_USING_INPUT_CAPTURE_GPTIM1 */
+#if !defined(BSP_USING_GPTIM2) && !defined(BSP_USING_PWMT2) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM2)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM2);
-#endif /* !BSP_USING_GPTIM2 */
+#endif /* !BSP_USING_GPTIM2 && !BSP_USING_INPUT_CAPTURE_GPTIM2 */
 
 #ifndef BSP_USING_BTIM1
     HAL_RCC_DisableModule(RCC_MOD_BTIM1);
@@ -1162,15 +1168,15 @@ void HAL_RCC_MspInit(void)
     HAL_RCC_DisableModule(RCC_MOD_I2C7);
 #endif /* !BSP_USING_I2C6 */
 
-#if !defined(BSP_USING_GPTIM3) && !defined(BSP_USING_PWMT3)
+#if !defined(BSP_USING_GPTIM3) && !defined(BSP_USING_PWMT3) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM3)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM3);
-#endif /* !BSP_USING_GPTIM3 */
-#if !defined(BSP_USING_GPTIM4) && !defined(BSP_USING_PWMT4)
+#endif /* !BSP_USING_GPTIM3 && !BSP_USING_INPUT_CAPTURE_GPTIM3 */
+#if !defined(BSP_USING_GPTIM4) && !defined(BSP_USING_PWMT4) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM4)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM4);
-#endif /* !BSP_USING_GPTIM4 */
-#if !defined(BSP_USING_GPTIM5) && !defined(BSP_USING_PWMT5)
+#endif /* !BSP_USING_GPTIM4 && !BSP_USING_INPUT_CAPTURE_GPTIM4 */
+#if !defined(BSP_USING_GPTIM5) && !defined(BSP_USING_PWMT5) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM5)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM5);
-#endif /* !BSP_USING_GPTIM5 */
+#endif /* !BSP_USING_GPTIM5 && !BSP_USING_INPUT_CAPTURE_GPTIM5 */
 
 #ifndef BSP_USING_BTIM3
     HAL_RCC_DisableModule(RCC_MOD_BTIM3);
@@ -1239,12 +1245,12 @@ void HAL_RCC_MspInit(void)
     HAL_RCC_DisableModule(RCC_MOD_I2C4);
 #endif /* !BSP_USING_I2C4 */
 
-#if !defined(BSP_USING_GPTIM1) && !defined(BSP_USING_PWMT1)
+#if !defined(BSP_USING_GPTIM1) && !defined(BSP_USING_PWMT1) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM1)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM1);
-#endif /* !BSP_USING_GPTIM1 */
-#if !defined(BSP_USING_GPTIM2) && !defined(BSP_USING_PWMT2)
+#endif /* !BSP_USING_GPTIM1 && !BSP_USING_INPUT_CAPTURE_GPTIM1 */
+#if !defined(BSP_USING_GPTIM2) && !defined(BSP_USING_PWMT2) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM2)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM2);
-#endif /* !BSP_USING_GPTIM2 */
+#endif /* !BSP_USING_GPTIM2 && !BSP_USING_INPUT_CAPTURE_GPTIM2 */
 
 #ifndef BSP_USING_BTIM1
     HAL_RCC_DisableModule(RCC_MOD_BTIM1);
@@ -1336,15 +1342,15 @@ void HAL_RCC_MspInit(void)
     HAL_RCC_DisableModule(RCC_MOD_I2C7);
 #endif /* !BSP_USING_I2C6 */
 
-#if !defined(BSP_USING_GPTIM3) && !defined(BSP_USING_PWMT3)
+#if !defined(BSP_USING_GPTIM3) && !defined(BSP_USING_PWMT3) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM3)
     //HAL_RCC_DisableModule(RCC_MOD_GPTIM3);
-#endif /* !BSP_USING_GPTIM3 */
-#if !defined(BSP_USING_GPTIM4) && !defined(BSP_USING_PWMT4)
+#endif /* !BSP_USING_GPTIM3 && !BSP_USING_INPUT_CAPTURE_GPTIM3 */
+#if !defined(BSP_USING_GPTIM4) && !defined(BSP_USING_PWMT4) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM4)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM4);
-#endif /* !BSP_USING_GPTIM4 */
-#if !defined(BSP_USING_GPTIM5) && !defined(BSP_USING_PWMT5)
+#endif /* !BSP_USING_GPTIM4 && !BSP_USING_INPUT_CAPTURE_GPTIM4 */
+#if !defined(BSP_USING_GPTIM5) && !defined(BSP_USING_PWMT5) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM5)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM5);
-#endif /* !BSP_USING_GPTIM5 */
+#endif /* !BSP_USING_GPTIM5 && !BSP_USING_INPUT_CAPTURE_GPTIM5 */
 
 #ifndef BSP_USING_BTIM3
     HAL_RCC_DisableModule(RCC_MOD_BTIM3);
@@ -1402,12 +1408,12 @@ void HAL_RCC_MspInit(void)
     HAL_RCC_DisableModule(RCC_MOD_I2C4);
 #endif /* !BSP_USING_I2C4 */
 
-#if !defined(BSP_USING_GPTIM1) && !defined(BSP_USING_PWMT1)
+#if !defined(BSP_USING_GPTIM1) && !defined(BSP_USING_PWMT1) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM1)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM1);
-#endif /* !BSP_USING_GPTIM1 */
-#if !defined(BSP_USING_GPTIM2) && !defined(BSP_USING_PWMT2)
+#endif /* !BSP_USING_GPTIM1 && !BSP_USING_INPUT_CAPTURE_GPTIM1 */
+#if !defined(BSP_USING_GPTIM2) && !defined(BSP_USING_PWMT2) && !defined(BSP_USING_INPUT_CAPTURE_GPTIM2)
     HAL_RCC_DisableModule(RCC_MOD_GPTIM2);
-#endif /* !BSP_USING_GPTIM2 */
+#endif /* !BSP_USING_GPTIM2 && !BSP_USING_INPUT_CAPTURE_GPTIM2 */
 
 #ifndef BSP_USING_BTIM1
     HAL_RCC_DisableModule(RCC_MOD_BTIM1);

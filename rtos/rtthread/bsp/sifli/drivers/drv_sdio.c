@@ -113,7 +113,7 @@ static struct rthw_sdio sdio_hw[SDIO_MAX];
 ALIGN(SDIO_ALIGN_LEN)
 #if defined(CFG_FACTORY_DEBUG)
     HAL_RETM_BSS_SECT(cache_buf_pool, static rt_uint8_t cache_buf_pool[SDIO_MAX][SDIO_BUFF_SIZE / 64]);
-    #esle
+#else
     HAL_RETM_BSS_SECT(cache_buf_pool, static rt_uint8_t cache_buf_pool[SDIO_MAX][SDIO_BUFF_SIZE]);
 #endif
 
@@ -715,6 +715,24 @@ IRQ_MASK:
         }
         //LOG_D("0x%08x\n",HAL_SDMMC_GET_STA(instance));
     }
+    else if (RT_NULL != data)
+    {
+#ifdef SDIO_USING_DMA
+        int dma_res;
+
+        /* the command failed, so this transfer can never complete: abort it
+         * to release the channel for the next request */
+        if (data->flags & DATA_DIR_WRITE)
+        {
+            dma_res = HAL_DMA_Abort(&sdio->dma.handle_tx);
+        }
+        else if (data->flags & DATA_DIR_READ)
+        {
+            dma_res = HAL_DMA_Abort(&sdio->dma.handle_rx);
+        }
+        HAL_ASSERT(HAL_OK == dma_res);
+#endif /* SDIO_USING_DMA */
+    }
 
     /* close irq, keep sdio irq ??? */
     //instance->mask = instance->mask & HW_SDIO_IT_SDIOIT ? HW_SDIO_IT_SDIOIT : 0x00;
@@ -1122,13 +1140,19 @@ struct rt_mmcsd_host *sdio_host_create(struct rthw_sdio *sdio)
     // set 1 bit only, config it when 4 bits ready
     host->flags = MMCSD_MUTBLKWRITE | MMCSD_SUP_SDIO_IRQ;
 
-    /* Per-controller 4-bit mode control (match by instance base address) */
+    /* Per-controller card type configuration */
 #ifndef SDMMC1_BUS_WIDTH_1_ONLY
     if ((uint32_t)sdio->des.instance == SDMMC1_BASE)
     {
         host->flags |= MMCSD_BUSWIDTH_4;
     }
 #endif /* SDMMC1_BUS_WIDTH_1_ONLY */
+#ifdef SDIO_CARD_MODE
+    if ((uint32_t)sdio->des.instance == SDMMC1_BASE)
+    {
+        host->flags |= (SDIO_CARD_MODE << MMCSD_HOST_TYPE_POS) & MMCSD_HOST_TYPE_MASK;
+    }
+#endif /* SDIO_CARD_MODE */
 #ifdef SDMMC2_BASE
 #ifndef SDMMC2_BUS_WIDTH_1_ONLY
     if ((uint32_t)sdio->des.instance == SDMMC2_BASE)
@@ -1136,6 +1160,12 @@ struct rt_mmcsd_host *sdio_host_create(struct rthw_sdio *sdio)
         host->flags |= MMCSD_BUSWIDTH_4;
     }
 #endif /* SDMMC2_BUS_WIDTH_1_ONLY */
+#ifdef SDIO2_CARD_MODE
+    if ((uint32_t)sdio->des.instance == SDMMC2_BASE)
+    {
+        host->flags |= (SDIO2_CARD_MODE << MMCSD_HOST_TYPE_POS) & MMCSD_HOST_TYPE_MASK;
+    }
+#endif /* SDIO2_CARD_MODE */
 #endif /* SDMMC2_BASE */
 
     host->max_seg_size = SDIO_BUFF_SIZE;

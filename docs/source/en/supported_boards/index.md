@@ -63,6 +63,12 @@ Abbreviation |  Model                    |    Board Directory   |
 58-LCD_N16R32N1_DSI | SF32LB58-DevKit-LCD_N16R32N1_DSI |   [sf32lb58-lcd_n16r32n1_dsi](boards/sf32lb58-lcd_n16r32n1_dsi/doc/index.md)    |
 58-LCD_N16R64N4 | SF32LB58-DevKit-LCD_N16R64N4 |   [sf32lb58-lcd_n16r64n4](boards/sf32lb58-lcd_n16r64n4/doc/index.md)    |
 
+## SF32LB57x Series
+
+Abbreviation | Model | Board Directory |
+--- | --- | --- |
+57-EPD_N16R16 | SF32LB57-DevKit-EPD_MB_V1.0 | [sf32lb57-epd_n16r16](boards/sf32lb57-epd_n16r16/doc/index.md) |
+
 ## SF32LB56x Series
 
 Abbreviation  |  Model                    |    Board Directory   |    
@@ -94,7 +100,7 @@ Abbreviation |  Model                    |    Board Directory   |
 6500-HDK     | EH-SF32LB52X(6500)        |   eh-lb6500         | 
 NANO-N4      | SF32LB52-NANO_N4          |   sf32lb52-nano_n4 | 
 NANO-N16R16  | SF32LB52-NANO_N16R16      |   sf32lb52-nano_n16r16 | 
-黄山派(LCHSPI-ULP)     | SF32LB52-LCHSPI-ULP         |   sf32lb52-lchspi-ulp    |
+Huangshan-Pi(LCHSPI-ULP)     | SF32LB52-LCHSPI-ULP         |   [sf32lb52-lchspi-ulp](boards/sf32lb52-lchspi-ulp/doc/index.md)    |
 52-LCD_N16R8 | SF32LB52-DevKit-LCD_N16R8 |   [sf32lb52-lcd_n16r8](boards/sf32lb52-lcd_n16r8/doc/index.md)    |
 52-LCD_52D | SF32LB52-DevKit-LCD_52D |   [sf32lb52-lcd_52d](boards/sf32lb52-lcd_52d/doc/index.md)    |
 
@@ -113,10 +119,12 @@ boards/sf32lb52-lcd_a128r16/doc/index
 boards/sf32lb52-lcd_n16r8_jdi/doc/index
 boards/sf32lb52-nano_n4/doc/index
 boards/sf32lb52-nano_n16r16/doc/index
+boards/sf32lb52-lchspi-ulp/doc/index
 boards/sf32lb56-lcd_a128r12n1/doc/index
 boards/sf32lb56-lcd_n16r12n1/doc/index
 boards/sf32lb56-wlan-core_a128r12n1/doc/index
 boards/sf32lb56-wlan-core_n16r12n1/doc/index
+boards/sf32lb57-epd_n16r16/doc/index
 boards/sf32lb58-core_a128r32n1/doc/index
 boards/sf32lb58-core_n16r32n1/doc/index
 boards/sf32lb58-lcd_a128r32n1_dsi/doc/index

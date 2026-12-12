@@ -7,13 +7,13 @@
 #include "bf0_hal.h"
 
 /** @addtogroup BF0_HAL_Driver
-  * @{
-  */
+ * @{
+ */
 
 /** @defgroup RCC Reset and control
-  * @brief RCC HAL module driver
-  * @{
-  */
+ * @brief RCC HAL module driver
+ * @{
+ */
 
 #if defined(HAL_RCC_MODULE_ENABLED)||defined(_SIFLI_DOXYGEN_)
 
@@ -80,9 +80,27 @@ static const uint32_t hpsys_dll2_limit[HPSYS_DVFS_MODE_NUM] =
     [HPSYS_DVFS_MODE_S1] = 288000000,
 };
 
-//TODO: will restored to default S0 mode when wakeup from standby
-static HPSYS_DvfsModeTypeDef curr_dvfs_mode = HPSYS_DVFS_MODE_S0;
-static uint32_t curr_freq_in_mhz;
+/* Upper bound for outstanding XT48 requests. Exceeding it is a caller error;
+ * trap instead of wrapping the counter, which would turn the crystal off
+ * while requests are still held. */
+#define HPSYS_XT48_REQ_MAX  (10)
+
+typedef struct
+{
+    HPSYS_DvfsModeTypeDef mode;     /**< current HPSYS DVFS mode */
+    uint32_t freq_in_mhz;           /**< HCLK for the current mode, 0 = unknown */
+    uint32_t xt48_req_cnt;          /**< outstanding HAL_RCC_HCPU_RequestXT48() calls */
+} HPSYS_DvfsStateTypeDef;
+
+/* HPSYS loses power in standby, so the DVFS mode and frequency come back at
+ * their defaults and are reset by the standby boot path. The XT48 request bit
+ * sits in HPSYS_AON, which is retained, so xt48_req_cnt is kept as is and
+ * HXT48 is enabled again after wakeup.
+ */
+static HPSYS_DvfsStateTypeDef hpsys_dvfs_state =
+{
+    .mode = HPSYS_DVFS_MODE_S0,
+};
 
 #endif /* (SF32LB52X || SF32LB57X) && SOC_BF0_HCPU */
 
@@ -2478,6 +2496,11 @@ __weak void HAL_RCC_MspInit(void)
 
 void HAL_RCC_Init(void)
 {
+#ifdef SF32LB57X
+    /* Enable to improvee bluetooth power consumption */
+    hwp_hpsys_rcc->DBGR |= HPSYS_RCC_DBGR_SYSCLK_SWLP;
+#endif /* SF32LB57X */
+
 #ifdef SOC_BF0_HCPU
     HAL_RCC_DisableModule(RCC_MOD_EPIC);
     HAL_RCC_DisableModule(RCC_MOD_EZIP);
@@ -2678,6 +2701,20 @@ __EXIT:
     return r;
 }
 
+/* The DVFS switch normally turns the crystal off when SYSCLK moves to HRC48;
+ * skip that while a consumer still holds a request. */
+static void HAL_RCC_HCPU_DisableXT48IfUnused(void)
+{
+    uint32_t level;
+
+    level = HAL_RCC_DisableInterrupt();
+    if (0 == hpsys_dvfs_state.xt48_req_cnt)
+    {
+        HAL_HPAON_DisableXT48();
+    }
+    HAL_RCC_EnableInterrupt(level);
+}
+
 static HAL_StatusTypeDef HAL_RCC_HCPU_SwitchDvfsS2D(HPSYS_DvfsModeTypeDef new_dvfs_mode, uint32_t freq_in_mhz)
 {
     uint8_t div;
@@ -2704,7 +2741,7 @@ static HAL_StatusTypeDef HAL_RCC_HCPU_SwitchDvfsS2D(HPSYS_DvfsModeTypeDef new_dv
     HAL_RCC_HCPU_SetDiv(div, 0, 4);
 
     HAL_RCC_HCPU_DisableDLL1();
-    HAL_HPAON_DisableXT48();
+    HAL_RCC_HCPU_DisableXT48IfUnused();
 
     /* configure memory param */
 //TODO:
@@ -2725,7 +2762,7 @@ static HAL_StatusTypeDef HAL_RCC_HCPU_ConfigDvfs(uint32_t freq_in_mhz, HPSYS_Dvf
     uint8_t div;
     uint32_t dll2_limit;
 
-    switch (curr_dvfs_mode)
+    switch (hpsys_dvfs_state.mode)
     {
     case HPSYS_DVFS_MODE_S0:
     case HPSYS_DVFS_MODE_S1:
@@ -2757,7 +2794,7 @@ static HAL_StatusTypeDef HAL_RCC_HCPU_ConfigDvfs(uint32_t freq_in_mhz, HPSYS_Dvf
 
             if (freq_in_mhz <= 48)
             {
-                HAL_HPAON_DisableXT48();
+                HAL_RCC_HCPU_DisableXT48IfUnused();
                 HAL_RCC_HCPU_ClockSelect(RCC_CLK_MOD_SYS, RCC_SYSCLK_HRC48);
                 div = 48 / freq_in_mhz;
                 HAL_ASSERT(div > 0);
@@ -2786,7 +2823,7 @@ static HAL_StatusTypeDef HAL_RCC_HCPU_ConfigDvfs(uint32_t freq_in_mhz, HPSYS_Dvf
         {
             r = HAL_RCC_HCPU_SwitchDvfsD2S(new_dvfs_mode, freq_in_mhz);
         }
-        else if (new_dvfs_mode == curr_dvfs_mode)
+        else if (new_dvfs_mode == hpsys_dvfs_state.mode)
         {
             HAL_RCC_HCPU_SetDiv((48 / freq_in_mhz), -1, -1);
         }
@@ -2809,8 +2846,8 @@ static HAL_StatusTypeDef HAL_RCC_HCPU_ConfigDvfs(uint32_t freq_in_mhz, HPSYS_Dvf
     }
     }
 
-    curr_dvfs_mode = new_dvfs_mode;
-    curr_freq_in_mhz = freq_in_mhz;
+    hpsys_dvfs_state.mode = new_dvfs_mode;
+    hpsys_dvfs_state.freq_in_mhz = freq_in_mhz;
     HAL_Delay_us(0);
 
 __EXIT:
@@ -2891,7 +2928,60 @@ __EXIT:
 
 HPSYS_DvfsModeTypeDef HAL_RCC_HCPU_GetCurrentDvfsMode(void)
 {
-    return curr_dvfs_mode;
+    return hpsys_dvfs_state.mode;
+}
+
+void HAL_RCC_HCPU_ResetDvfsMode(void)
+{
+    hpsys_dvfs_state.mode = HPSYS_DVFS_MODE_S0;
+    hpsys_dvfs_state.freq_in_mhz = 0;
+}
+
+void HAL_RCC_HCPU_RequestXT48(void)
+{
+    uint32_t level;
+
+    level = HAL_RCC_DisableInterrupt();
+    HAL_ASSERT(hpsys_dvfs_state.xt48_req_cnt < HPSYS_XT48_REQ_MAX);
+    if (hpsys_dvfs_state.xt48_req_cnt < HPSYS_XT48_REQ_MAX)
+    {
+        hpsys_dvfs_state.xt48_req_cnt++;
+    }
+    HAL_RCC_EnableInterrupt(level);
+
+    /* Waits for the crystal, keep it out of the critical section. */
+    HAL_HPAON_EnableXT48();
+
+    /* A release racing with the enable above may have turned the crystal off
+     * for a count that is now zero. */
+    level = HAL_RCC_DisableInterrupt();
+    if ((0 == hpsys_dvfs_state.xt48_req_cnt)
+            && (RCC_SYSCLK_HRC48 == HAL_RCC_HCPU_GetClockSrc(RCC_CLK_MOD_SYS)))
+    {
+        HAL_HPAON_DisableXT48();
+    }
+    HAL_RCC_EnableInterrupt(level);
+}
+
+void HAL_RCC_HCPU_ReleaseXT48(void)
+{
+    uint32_t level;
+
+    level = HAL_RCC_DisableInterrupt();
+    HAL_ASSERT(hpsys_dvfs_state.xt48_req_cnt > 0);
+    if (0 == hpsys_dvfs_state.xt48_req_cnt)
+    {
+        HAL_RCC_EnableInterrupt(level);
+        return;
+    }
+
+    hpsys_dvfs_state.xt48_req_cnt--;
+    if ((0 == hpsys_dvfs_state.xt48_req_cnt)
+            && (RCC_SYSCLK_HRC48 == HAL_RCC_HCPU_GetClockSrc(RCC_CLK_MOD_SYS)))
+    {
+        HAL_HPAON_DisableXT48();
+    }
+    HAL_RCC_EnableInterrupt(level);
 }
 
 #endif /* (SF32LB52X || SF32LB57X) && SOC_BF0_HCPU */
@@ -3057,9 +3147,9 @@ LPSYS_DvfsModeTypeDef HAL_RCC_LCPU_GetCurrentDvfsMode(void)
 
 #endif /* HAL_RCC_MODULE_ENABLED */
 /**
-  * @}
-  */
+ * @}
+ */
 
 /**
-  * @}
-  */
+ * @}
+ */

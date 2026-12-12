@@ -739,6 +739,12 @@ def _infer_build_core(env, fallback: str = 'HCPU') -> str:
 
 def _get_ptab_v3_split_section(partition: dict, ptab_module) -> str:
     """Map a ptab v3 app/ex partition to the ELF section used for objcopy."""
+    # An extra ACPU code image names the ELF output section holding its code
+    # ('.rom<N>'), which also gives the artifact suffix ER_IROM<N>.bin; a resource
+    # partition collects into the output section named after the partition.
+    rom_index = ptab_module.get_acpu_code_rom_index(partition)
+    if rom_index is not None:
+        return '.rom{}'.format(rom_index)
     name = (partition.get('name') or '').strip()
     return '.{}'.format(name) if name else ''
 
@@ -759,7 +765,19 @@ def _collect_ptab_v3_split_partitions(ptab_obj, core: str, ptab_module):
         out.append({
             'name': name,
             'section': section,
+            'kind': 'resource',
         })
+
+    # Extra ACPU code images are carved out of the same ELF and become
+    # '<base>.ER_IROM<N>.bin', the same naming as the v1/v2 multi-image flow and the
+    # embedded LCPU flow. The first ACPU image stays in the code artifact.
+    if (core or '').strip().upper() == 'ACPU':
+        for entry in ptab_module.iter_acpu_code_ext_partitions_v3(ptab_obj):
+            out.append({
+                'name': entry['image'],
+                'section': entry['section'],
+                'kind': 'code',
+            })
 
     return out
 
@@ -807,6 +825,9 @@ def GetPtabV3CodeArtifactCandidates(output_dir: str, base_name: str, ext: str):
     return [
         GetPtabV3ArtifactPath(output_dir, base_name, ext, 'app'),
         GetPtabV3ArtifactPath(output_dir, base_name, ext),
+        # A project with extra ACPU code images names its code artifact after the
+        # first image ('ER_IROM1', see _collect_ptab_v3_split_partitions).
+        GetPtabV3ArtifactPath(output_dir, base_name, ext, 'ER_IROM1'),
     ]
 
 
@@ -1055,18 +1076,37 @@ def _build_ptab_v3_keil_artifacts(program_file: str, out_dir: str, base_name: st
     entries = _ptab_v3_fromelf_entries(export_path, ext)
     used_paths = set()
     used_resources = []
+    used_code_region = False
+    code_region_missing = []
 
     for entry in split_entries:
         name = entry['name']
         aliases = _ptab_v3_fromelf_region_aliases(name)
         src = _find_ptab_v3_fromelf_entry(entries, aliases, used_paths, ext)
         if not src:
+            if entry.get('kind') == 'code':
+                code_region_missing.append(name)
             continue
         out_file = GetPtabV3ArtifactPath(out_dir, base_name, ext, name)
         used_paths.add(src['path'])
         _remove_file_or_dir(out_file)
         shutil.move(src['path'], out_file)
         used_resources.append(name)
+        if entry.get('kind') == 'code':
+            used_code_region = True
+
+    if code_region_missing:
+        # The ftab still advertises these images, so a missing artifact would make the
+        # bootloader copy unprogrammed flash into the execution region.
+        # Point at the linked image, not the fromelf export: that export never holds the
+        # missing region and is removed right here.
+        _remove_file_or_dir(export_path)
+        for name in code_region_missing:
+            logging.error(
+                "ptab v3 ACPU image '%s' has no ER_IROM%s region in %s "
+                "(check the ACPU scatter file)",
+                name, name[len('ER_IROM'):], program_file)
+        raise SystemExit(1)
 
     code_entry = _select_ptab_v3_fromelf_code_entry(entries, used_paths, ext)
     if not code_entry:
@@ -1077,7 +1117,7 @@ def _build_ptab_v3_keil_artifacts(program_file: str, out_dir: str, base_name: st
         out_dir,
         base_name,
         ext,
-        'app' if used_resources else None,
+        'ER_IROM1' if used_code_region else ('app' if used_resources else None),
     )
     _remove_file_or_dir(code_path)
     shutil.move(code_entry['path'], code_path)
@@ -1389,29 +1429,47 @@ def ProgramBinaryBuild(target, source, env):
         used_sections = []
         all_sections = []
         present_sections = []
+        used_code_region = False
+        code_region_missing = []
         for entry in split_entries:
             name = entry['name']
             if not name:
                 continue
             sec = entry['section']
+            is_code_region = entry.get('kind') == 'code'
             all_sections.append(sec)
             out_file = GetPtabV3ArtifactPath(out_dir, base_name, '.bin', name)
             _remove_file_or_dir(out_file)
             res = subprocess.run([rtconfig.OBJCPY, '-Obinary', '-j{}'.format(sec), program_file, out_file])
             if res.returncode != 0:
                 _remove_file_or_dir(out_file)
+                if is_code_region:
+                    code_region_missing.append((name, sec))
                 continue
             present_sections.append(sec)
             if not _ptab_v3_artifact_has_payload(out_file, '.bin'):
                 _remove_file_or_dir(out_file)
+                if is_code_region:
+                    code_region_missing.append((name, sec))
                 continue
             used_sections.append(sec)
+            if is_code_region:
+                used_code_region = True
+
+        if code_region_missing:
+            # The ftab still advertises these images, so a missing artifact would make
+            # the bootloader copy unprogrammed flash into the execution region.
+            for name, sec in code_region_missing:
+                logging.error(
+                    "ptab v3 ACPU image '%s' has no '%s' payload (check the ACPU link script)",
+                    name, sec)
+            raise SystemExit(1)
 
         code_bin_path = GetPtabV3ArtifactPath(
             out_dir,
             base_name,
             '.bin',
-            'app' if used_sections else None,
+            'ER_IROM1' if used_code_region else ('app' if used_sections else None),
         )
         exclude_args = ['-R{}'.format(s) for s in dict.fromkeys(all_sections)]
         _remove_file_or_dir(code_bin_path)
@@ -1555,29 +1613,47 @@ def ProgramHexBuild(target, source, env):
         used_sections = []
         all_sections = []
         present_sections = []
+        used_code_region = False
+        code_region_missing = []
         for entry in split_entries:
             name = entry['name']
             if not name:
                 continue
             sec = entry['section']
+            is_code_region = entry.get('kind') == 'code'
             all_sections.append(sec)
             out_file = GetPtabV3ArtifactPath(out_dir, base_name, '.hex', name)
             _remove_file_or_dir(out_file)
             res = subprocess.run([rtconfig.OBJCPY, '-O', 'ihex', '-j{}'.format(sec), program_file, out_file])
             if res.returncode != 0:
                 _remove_file_or_dir(out_file)
+                if is_code_region:
+                    code_region_missing.append((name, sec))
                 continue
             present_sections.append(sec)
             if not _ptab_v3_artifact_has_payload(out_file, '.hex'):
                 _remove_file_or_dir(out_file)
+                if is_code_region:
+                    code_region_missing.append((name, sec))
                 continue
             used_sections.append(sec)
+            if is_code_region:
+                used_code_region = True
+
+        if code_region_missing:
+            # The ftab still advertises these images, so a missing artifact would make
+            # the bootloader copy unprogrammed flash into the execution region.
+            for name, sec in code_region_missing:
+                logging.error(
+                    "ptab v3 ACPU image '%s' has no '%s' payload (check the ACPU link script)",
+                    name, sec)
+            raise SystemExit(1)
 
         code_hex_path = GetPtabV3ArtifactPath(
             out_dir,
             base_name,
             '.hex',
-            'app' if used_sections else None,
+            'ER_IROM1' if used_code_region else ('app' if used_sections else None),
         )
         exclude_args = ['-R{}'.format(s) for s in dict.fromkeys(all_sections)]
         _remove_file_or_dir(code_hex_path)
@@ -1659,7 +1735,7 @@ def ProgramAsmBuild(target, source, env):
     #TODO: only support keil and gcc
     import rtconfig
     if rtconfig.PLATFORM == 'armcc':
-        if GetDepend("SOC_SF32LB58X") or GetDepend("SOC_SF32LB56X"):
+        if GetDepend("SOC_SF32LB58X") or GetDepend("SOC_SF32LB56X") or GetDepend("SOC_SF32LB57X"):
             subprocess.run(['fromelf', '--cpu=8-M.Main', '--coproc1=cde', '--text', '-c', str(source[0]), '--output', asm_path], check=True)
         else:
             subprocess.run(['fromelf', '--text', '-c', str(source[0]), '--output', asm_path], check=True)
@@ -1936,6 +2012,9 @@ def GenDownloadScript(main_env):
     if rtconfig.ARCH=='sim':
         return
 
+    if _IsQemuBuild():
+        return
+
     PrintEnvList()
 
     if GetDepend("BOARD_RAMRUN_ENABLED"):
@@ -1969,21 +2048,112 @@ def DownloadScriptBuild(target, source, env):
 
     sdk_resource.BuildJLinkLoadScript(env)
 
+def _get_flash_medium_from_qspi_mode(mem_name):
+    """Resolve the medium of a v1/v2 flash memory from its board QSPI mode.
+
+    flashN is backed by MPI/QSPI controller N. customer/boards/Kconfig_drv
+    defines BSP_QSPI<N>_MODE as 0 for NOR, 1 for NAND and 2..6 for the PSRAM
+    variants. Return None when the mode is a PSRAM mode or cannot be read, so
+    the caller can fall back to the base-address heuristic.
+    """
+    match = re.fullmatch(r'flash(\d+)', mem_name)
+    if not match:
+        return None
+    port = match.group(1)
+    if GetDepend('BSP_QSPI{}_MODE_0'.format(port)):
+        return 'nor'
+    if GetDepend('BSP_QSPI{}_MODE_1'.format(port)):
+        return 'nand'
+    mode = GetConfigValue('BSP_QSPI{}_MODE'.format(port))
+    mode = str(mode).strip().strip('"')
+    if mode == '0':
+        return 'nor'
+    if mode == '1':
+        return 'nand'
+    return None
+
+
+def _get_fs_region_medium(env):
+    """Return the medium ('nand', 'nor', 'sd', ...) of the filesystem partition.
+
+    A board may boot from NOR/SD and still attach an external NAND, so
+    RT_USING_MTD_NAND cannot identify the medium that holds fs_region. Resolve
+    it from the partition table instead. Returns None when the medium cannot be
+    determined, so the caller keeps the legacy Kconfig-based behavior.
+    """
+    import ptab as ptab_module
+
+    ptab_obj = env.GetPtab() if hasattr(env, 'GetPtab') else None
+    if ptab_obj is None:
+        ptab_path = env.get('PARTITION_TABLE') if hasattr(env, 'get') else None
+        if not ptab_path:
+            return None
+        ptab_obj = ptab_module.load_ptab(ptab_path, fatal=False)
+    if ptab_obj is None:
+        return None
+
+    fs_subtypes = ('filesystem', 'littlefs', 'fat', 'fatfs', 'flashdb')
+
+    if ptab_obj.is_v3():
+        chip_config = ptab_obj.get_chip_config()
+        for partition in ptab_obj.partitions:
+            if str(partition.get('type') or '').strip().lower() != 'data':
+                continue
+            subtype = str(partition.get('subtype') or '').strip().lower()
+            aliases = {str(alias).strip().upper() for alias in (partition.get('aliases') or [])}
+            if subtype not in fs_subtypes and 'FS_REGION' not in aliases:
+                continue
+            region = str(partition.get('region') or '').strip()
+            mem_type = ptab_module._get_region_memory_type(region, chip_config)
+            return str(mem_type or '').strip().lower() or None
+        return None
+
+    # v1/v2: the filesystem region is marked by the FS_REGION tag. Prefer the
+    # board QSPI mode because a base address alone is ambiguous: 55x maps NOR
+    # XIP flash at 0x64000000/0x68000000, inside the NAND address range.
+    for mem in ptab_obj.content_mems():
+        if 'version' in mem:
+            continue
+        mem_name = str(mem.get('mem') or '').strip().lower()
+        try:
+            base = int(mem.get('base', 0), 0)
+        except (TypeError, ValueError):
+            base = 0
+        for region in mem.get('regions') or []:
+            tags = {str(tag).strip().upper() for tag in (region.get('tags') or [])}
+            if 'FS_REGION' not in tags:
+                continue
+            if 'flash' in mem_name:
+                medium = _get_flash_medium_from_qspi_mode(mem_name)
+                if medium is not None:
+                    return medium
+                if 0x60000000 <= base <= 0x6FFFFFFF:
+                    return 'nand'
+                if 0x10000000 <= base <= 0x1FFFFFFF:
+                    return 'nor'
+            if 'emmc' in mem_name or 'sdmmc' in mem_name or mem_name.startswith('sd'):
+                return 'sd'
+            return None
+    return None
+
+
 def FileSystemBuild(source, env):
     if GetDepend('RT_USING_DFS_ELMFAT'):
         target=os.path.join(env['build_dir'],'fs_root.bin')
         source_list=[]
         for r,d,f in os.walk(source):
             for file in f:
-                source_list+=[os.path.join(r,file)]                
+                source_list+=[os.path.join(r,file)]
         Depends(target,source_list)
         SIFLI_SDK = os.getenv('SIFLI_SDK')
-        if GetDepend('RT_USING_MTD_NAND'):
+        fs_medium = _get_fs_region_medium(env)
+        if fs_medium is not None:
+            use_nand_image = fs_medium == 'nand'
+        else:
+            use_nand_image = bool(GetDepend('RT_USING_MTD_NAND'))
+        if use_nand_image:
             MKIMG_PATH = os.path.join(SIFLI_SDK, f"tools/mkfatimg/mkfatimg_nand/Release/mkfatimg{env['tool_suffix']}")
             page_size=2048
-        elif GetDepend('RT_USING_MTD_NOR'):
-            MKIMG_PATH = os.path.join(SIFLI_SDK, f"tools/mkfatimg/mkfatimg{env['tool_suffix']}")
-            page_size=4096
         else:
             MKIMG_PATH = os.path.join(SIFLI_SDK, f"tools/mkfatimg/mkfatimg{env['tool_suffix']}")
             page_size=4096
@@ -2121,6 +2291,8 @@ def _get_chip_link_fallback(link_source, env):
         chip = 'sf32lb56x'
     elif GetDepend('SOC_SF32LB58X'):
         chip = 'sf32lb58x'
+    elif GetDepend('SOC_SF32LB57X'):
+        chip = 'sf32lb57x'
     else:
         return None
 
@@ -3114,57 +3286,63 @@ def GetCustomMemMapSrc(bsp_root, build_dir, chip, board):
     return None
 
 
-def InitBuild(bsp_root, build_dir, board):
+def ResolveBoardConfig(bsp_root, build_dir, board):
+    """Resolve board.conf + proj.conf into build_dir without compiling.
+
+    Shared by the scons ``InitBuild`` and the sf-pkg CLI board config
+    generation so the kconfig tree assembly is not duplicated. Writes
+    build_dir/{Kconfig, .config, rtconfig.h, kconfiglist}.
+    """
     import rtconfig
 
     if not os.path.exists(build_dir):
-       os.makedirs(build_dir)
+        os.makedirs(build_dir)
 
     # create Kconfig
     s = ''
-    s += 'source "$SIFLI_SDK/Kconfig.v2"\n'
-    s += 'source "$SIFLI_SDK/customer/boards/Kconfig.v2"\n'
-    path1, board_path = GetBoardPath(board)
+    _path1, board_path = GetBoardPath(board)
+    # source Kconfig.board first to make `configdefault` take effect
     board_path += "/Kconfig.board"
     s += 'source "{}"\n'.format(board_path)
-    if not bsp_root:
-        bsp_root = Dir('#').abspath
+    s += 'source "$SIFLI_SDK/Kconfig.v2"\n'
+    s += 'source "$SIFLI_SDK/customer/boards/Kconfig.v2"\n'
 
-    # create .config and rtconfig.h    
     # kconfiglib doesn't recognize backslash
-    bsp_root = bsp_root.replace('\\', '/')
+    bsp_root = os.path.abspath(bsp_root).replace('\\', '/')
     s += 'osource "{}/sf-pkgs/Kconfig.conandeps"\n'.format(bsp_root)
     s += 'source "{}/Kconfig.proj"'.format(bsp_root)
-    f = open(os.path.join(build_dir, 'Kconfig'), 'w')
-    try:
+    with open(os.path.join(build_dir, 'Kconfig'), 'w', encoding='utf-8') as f:
         f.write(s)
-    finally:
-        f.close()
 
     SIFLI_SDK = os.getenv('SIFLI_SDK')
     KCONFIG_PATH = os.path.join(SIFLI_SDK, "tools/kconfig/kconfig.py")
 
-
     board_path = board_path.replace("$SIFLI_SDK", SIFLI_SDK)
-    board_path = os.path.dirname(board_path)   
-    
-    # Use command line bconf 
-    board_conf=GetOption('bconf')
-    if board_conf=='board.conf':
+    board_conf_dir = os.path.dirname(board_path)
+
+    # Use command line bconf (defaults to board.conf)
+    board_conf = 'board.conf'
+    try:
+        option_conf = GetOption('bconf')
+        if option_conf:
+            board_conf = option_conf
+    except Exception:
+        pass
+    if board_conf == 'board.conf':
         try:
             import proj
-            if hasattr(proj,'BCONF'):
-                board_conf=proj.BCONF
-        except:
+            if hasattr(proj, 'BCONF'):
+                board_conf = proj.BCONF
+        except Exception:
             pass
-    
-    if not os.path.isfile(os.path.join(board_path,board_conf)):
-        logging.debug(os.path.join(board_path,board_conf)+ ' does not exist, use board.conf')
-        board_conf=os.path.join(board_path, 'board.conf')
+    if not os.path.isabs(board_conf):
+        board_conf_path = os.path.join(board_conf_dir, board_conf)
     else:
-        board_conf=os.path.join(board_path, board_conf)
-    conf_list = [ board_conf, 
-                 os.path.join(bsp_root, 'proj.conf')]
+        board_conf_path = board_conf
+    if not os.path.isfile(board_conf_path):
+        logging.debug(board_conf_path + ' does not exist, use board.conf')
+        board_conf_path = os.path.join(board_conf_dir, 'board.conf')
+    conf_list = [board_conf_path, os.path.join(bsp_root, 'proj.conf')]
 
     # Add chip specific config
     proj_chip_conf = os.path.join(bsp_root, rtconfig.CHIP.lower() + '/' + 'proj.conf')
@@ -3172,23 +3350,57 @@ def InitBuild(bsp_root, build_dir, board):
         conf_list += [proj_chip_conf]
 
     # Add board specific config
-    proj_board_conf = os.path.join(bsp_root, board + '/' + 'proj.conf')             
+    proj_board_conf = os.path.join(bsp_root, board + '/' + 'proj.conf')
     if os.path.exists(proj_board_conf):
         conf_list += [proj_board_conf]
 
-    # Remove rtconfig.h to avoid read error as the file is in encrypted state and cannot be read correctly in some environment
-    # if os.path.isfile(os.path.join(build_dir, "rtconfig.h")):
-    #    os.remove(os.path.join(build_dir, "rtconfig.h"))
+    # Overlay extra config fragment(s) on the main project only (never child subprojects)
+    is_main_project = True
+    main_root = os.path.abspath(bsp_root)
+    try:
+        main_root = os.path.abspath(Dir('#').abspath)
+        is_main_project = (os.path.abspath(bsp_root) == main_root)
+    except Exception:
+        pass
+    if is_main_project:
+        extra_confs = []
+        try:
+            option_extra = GetOption('extra_conf')
+            if option_extra:
+                if isinstance(option_extra, (list, tuple)):
+                    extra_confs.extend(option_extra)
+                else:
+                    extra_confs.append(str(option_extra))
+        except Exception:
+            pass
+        for raw_entry in extra_confs:
+            for item in str(raw_entry).split(','):
+                item = item.strip()
+                if not item:
+                    continue
+                if SIFLI_SDK:
+                    item = item.replace('$SIFLI_SDK_PATH', SIFLI_SDK).replace('$SIFLI_SDK', SIFLI_SDK)
+                item = os.path.expandvars(item)
+                extra_path = item if os.path.isabs(item) else os.path.join(main_root, item)
+                assert os.path.isfile(extra_path), "Extra config file does not exist: {}".format(extra_path)
+                conf_list.append(extra_path)
 
-    if (is_verbose()):
-        retcode = subprocess.call(['python', KCONFIG_PATH, '--handwritten-input-configs', '--verbose', os.path.join(build_dir, 'Kconfig'),
-                         os.path.join(build_dir, '.config'), os.path.join(build_dir, "rtconfig.h"), 
-                         os.path.join(build_dir, "kconfiglist")] + conf_list)
-    else:
-        retcode = subprocess.call(['python', KCONFIG_PATH, '--handwritten-input-configs', os.path.join(build_dir, 'Kconfig'),
-                         os.path.join(build_dir, '.config'), os.path.join(build_dir, "rtconfig.h"),
-                         os.path.join(build_dir, "kconfiglist")] + conf_list)
+    cmd = ['python', KCONFIG_PATH, '--handwritten-input-configs']
+    if is_verbose():
+        cmd.append('--verbose')
+    cmd += [os.path.join(build_dir, 'Kconfig'), os.path.join(build_dir, '.config'),
+            os.path.join(build_dir, 'rtconfig.h'), os.path.join(build_dir, 'kconfiglist')]
+    retcode = subprocess.call(cmd + conf_list)
     assert retcode == 0, "Fail to generate .config and rtconfig.h"
+
+
+def InitBuild(bsp_root, build_dir, board):
+    import rtconfig
+
+    if not bsp_root:
+        bsp_root = Dir('#').abspath
+
+    ResolveBoardConfig(bsp_root, build_dir, board)
 
     if os.path.isfile('rtconfig_project.h'):
         shutil.copy('rtconfig_project.h', os.path.join(build_dir, "rtconfig_project.h"))
@@ -3559,19 +3771,34 @@ def GroupLibFullName(name, env):
 def BuildLibInstallAction(target, source, env):
     import rtconfig
     lib_name = GetOption('buildlib')
-    for Group in Projects:
-        if Group['name'] == lib_name:
-            lib_name = GroupLibFullName(Group['name'], env)
-            dst_name = os.path.join(Group['path'], lib_name)
-            lib_name = os.path.join(os.path.dirname(str(source[0])), lib_name)
-            logging.info ('Copy '+lib_name+' => ' + dst_name)
-            do_copy_file(lib_name, dst_name)
-            try:
-                os.system(rtconfig.POST_ACTION)
-            except:
-                pass
-            #os.system("postbuild.bat")
-            break
+    if '*' != lib_name:
+        for Group in Projects:
+            if Group['name'] == lib_name:
+                lib_name = GroupLibFullName(Group['name'], env)
+                dst_name = os.path.join(Group['path'], lib_name)
+                lib_name = os.path.join(os.path.dirname(str(source[0])), lib_name)
+                logging.info ('Copy '+lib_name+' => ' + dst_name)
+                do_copy_file(lib_name, dst_name)
+                try:
+                    os.system(rtconfig.POST_ACTION)
+                except:
+                    pass
+                #os.system("postbuild.bat")
+                break
+    else:
+        assert 'LIBNAME' in env, 'LIBNAME is not defined in env'
+        assert 'INSTALL_PATH' in env, 'INSTALL_PATH is not defined in env'
+        lib_name = env['LIBNAME']
+        lib_name = GroupLibFullName(lib_name, env)
+        dst_name = os.path.join(env['INSTALL_PATH'], lib_name)
+        lib_name = os.path.join(os.path.dirname(str(source[0])), lib_name)
+        logging.info ('Copy '+lib_name+' => ' + dst_name)
+        do_copy_file(lib_name, dst_name)
+        try:
+            os.system(rtconfig.POST_ACTION)
+        except:
+            pass
+
 
 def DoBuilding(target, objects):
     import rtconfig
@@ -3615,7 +3842,7 @@ def DoBuilding(target, objects):
         
     # check whether special buildlib option
     lib_name = GetOption('buildlib')
-    if lib_name:
+    if lib_name and '*' != lib_name:
         objects = [] # remove all of objects
         # build library with special component
         for Group in Projects:
@@ -3631,6 +3858,18 @@ def DoBuilding(target, objects):
                 Env.BuildLib(lib_name, program)
 
                 break
+    elif lib_name and '*' == lib_name:
+        objects = [] # remove all of objects
+        # build library with special component
+        lib_name = GroupLibName(Env['LIBNAME'], Env)
+        for Group in Projects:
+            if not local_group(Group, objects):
+                objects += Env.Object(Group['src'])
+
+        lib_name = os.path.join(os.path.dirname(target), lib_name)
+        program = Env.Library(lib_name, objects)
+        # add library copy action
+        Env.BuildLib(lib_name, program)
     else:
         # remove source files with local flags setting
         for group in Projects:
@@ -3848,6 +4087,10 @@ def EndBuilding(target, program = None):
                 _sdk_size_registered = True
                 
                 def run_sdk_size_analysis_at_exit():
+                    # --target (e.g. --target=json) and --no-exec/-n never update
+                    # the artifacts, so there is nothing new to analyze
+                    if GetOption('target') or GetOption('no_exec'):
+                        return
                     # Only run if build was successful
                     if GetBuildFailures():
                         return
@@ -4121,7 +4364,7 @@ def GetMarch():
             march = 'armv8-m.main+dsp+fp+cdecp1'
     elif GetDepend('SOC_SF32LB57X'):  
         if GetDepend("BF0_LCPU"):
-            march = 'armv8-m.main'
+            march = 'armv8-m.main+dsp'
         else:
             march = 'armv8-m.main+dsp+fp+cdecp1'
     else:
@@ -4501,7 +4744,58 @@ def IsInitBuild():
     if GetOption("init_build"):
         return True
     else:
-        return False    
+        return False
+
+
+_sf_pkg_deps_mod = None
+
+
+def _load_sf_pkg_deps():
+    """Lazily import sdk_py_actions.sf_pkg_deps (tools has to be on sys.path)."""
+    global _sf_pkg_deps_mod
+    if _sf_pkg_deps_mod is not None:
+        return _sf_pkg_deps_mod
+    sdk_root = os.environ.get('SIFLI_SDK')
+    mod = None
+    if sdk_root:
+        tools = os.path.abspath(os.path.join(sdk_root, 'tools'))
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        try:
+            import sdk_py_actions.sf_pkg_deps as mod
+        except Exception as exc:
+            logging.debug("Failed to import sdk_py_actions.sf_pkg_deps: %s", exc)
+            mod = None
+    _sf_pkg_deps_mod = mod
+    return mod
+
+
+def EnsureSfPkgDepsForBoard(build_dir, project_root=None):
+    """Auto install external component deps required by modules enabled in the
+    current board config (project opts in via a root sf-pkg.yaml).
+
+    project_root is the project directory holding the sf-pkg.yaml/sf-pkgs to
+    manage.  For the main project it defaults to Dir('#').  Child projects
+    must pass their own BSP root, because Dir('#') points at the main project.
+    build_dir is where the resolved config (kconfiglist/.config) lives; for a
+    child it is nested under the parent output dir.
+
+    Returns True when a (re)install happened; the caller must then regenerate
+    the board config with InitBuild so symbols exposed by the installed package
+    Kconfigs are visible to the modules that ``select`` them.
+    """
+    mod = _load_sf_pkg_deps()
+    if mod is None:
+        return False
+    if GetOption('no_sf_pkg'):
+        os.environ.setdefault('SIFLI_SF_PKG_OFFLINE', '1')
+    if project_root is None:
+        project_root = os.path.abspath(str(Dir('#')))
+    else:
+        project_root = os.path.abspath(project_root)
+    if not os.path.isabs(build_dir):
+        build_dir = os.path.join(project_root, os.path.normpath(build_dir))
+    return mod.ensure_board_deps(project_root, build_dir)
 
 
 def PrepareEnv(board=None):
@@ -4523,7 +4817,13 @@ def PrepareEnv(board=None):
                     dest = 'bconf',
                     type = 'string',
                     default = "board.conf",
-                    help = 'board configuration')            
+                    help = 'board configuration')
+        AddOption('--extra-conf',
+                    dest = 'extra_conf',
+                    action = 'append',
+                    type = 'string',
+                    default = [],
+                    help = 'extra Kconfig configuration file(s) overlaid after proj.conf')
         AddOption('--init-build',
                     dest = 'init_build',
                     action = 'store_true',
@@ -4533,7 +4833,12 @@ def PrepareEnv(board=None):
                     dest = 'verbose',
                     action = 'store_true',
                     default = False,
-                    help = 'print verbose information during build')                    
+                    help = 'print verbose information during build')
+        AddOption('--no-sf-pkg',
+                    dest = 'no_sf_pkg',
+                    action = 'store_true',
+                    default = False,
+                    help = 'do not auto install sf-pkg external components')
     except:
         pass
 
@@ -4557,6 +4862,15 @@ def PrepareEnv(board=None):
         # construct BuildOptions
         BuildOptions = {}
         BuildOptionUpdate(BuildOptions, None)
+
+        # Install external components required by modules enabled in this
+        # board config, then re-resolve the config so Kconfig symbols exposed
+        # by the freshly installed packages are visible (modules may select
+        # them to pull the package source into the build).
+        if EnsureSfPkgDepsForBoard(rtconfig.OUTPUT_DIR):
+            InitBuild(None, rtconfig.OUTPUT_DIR, board)
+            BuildOptions = {}
+            BuildOptionUpdate(BuildOptions, None)
             
 
 def _IsPcSimulatorBuild():
@@ -4577,8 +4891,22 @@ def _IsPcSimulatorBuild():
     return is_pc_board
 
 
+def _IsQemuBuild():
+    try:
+        if GetDepend('SOC_QEMU'):
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def AddBootLoader(SIFLI_SDK, chip):
-    if not chip and _IsPcSimulatorBuild():
+    # A carrier with no real board has no bootloader to add, whatever chip it
+    # names. The chip test is not "chip is empty": a chip-identified QEMU board
+    # (qemu_sf32lb52x and friends) sets rtconfig.CHIP so that the rest
+    # of the build agrees with the Kconfig identity, and it still must not pull in
+    # a bootloader.
+    if _IsPcSimulatorBuild() or _IsQemuBuild():
         return
 
     if GetDepend("BOARD_RAMRUN_ENABLED"):
@@ -4611,7 +4939,9 @@ def AddFTAB(SIFLI_SDK, chip, env=None):
     - v3 format: Skip subproject, ftab.bin generated by script
     - v1/v2 format: Add ftab subproject for compilation
     """
-    if not chip and _IsPcSimulatorBuild():
+    # Same reasoning as AddBootLoader: no board, no flash table -- regardless of
+    # whether the carrier names a chip for its headers' sake.
+    if _IsPcSimulatorBuild() or _IsQemuBuild():
         return
 
     if GetDepend("BOARD_RAMRUN_ENABLED"):
@@ -4752,6 +5082,13 @@ def SifliEnv(BSP_Root = None):
     if board and (BSP_Root != None): # main project has called InitBuild in PrepareEnv
         logging.debug("Init build {} for output: {}".format(board, rtconfig.OUTPUT_DIR))
         InitBuild(BSP_Root, rtconfig.OUTPUT_DIR, board)
+        # Child projects also auto install their sf-pkg external components.
+        # A child config dir is nested under the parent output dir, and the
+        # child's own BSP root must be used (not Dir('#') which is the main
+        # project). Re-resolve config when an install happened so package
+        # Kconfig symbols selected by the child's modules become visible.
+        if EnsureSfPkgDepsForBoard(os.path.abspath(rtconfig.OUTPUT_DIR), BSP_Root):
+            InitBuild(BSP_Root, rtconfig.OUTPUT_DIR, board)
     elif board is None:
         if not os.path.exists(rtconfig.OUTPUT_DIR):
             logging.debug("create output dir {} first for old fashion build".format(rtconfig.OUTPUT_DIR))

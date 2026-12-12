@@ -17,13 +17,18 @@ extern "C" {
 #endif
 
 #ifdef DBG_LEVEL
-#undef DBG_LEVEL
-#define  DBG_LEVEL            DBG_WARNING  //DBG_LOG //
+    #undef DBG_LEVEL
 #endif
+#ifdef DRV_EPIC_DEBUG_LOG
+    #define DBG_LEVEL             DBG_LOG
+#else
+    #define DBG_LEVEL             DBG_INFO
+#endif
+
 #ifdef LOG_TAG
-#undef LOG_TAG
-#define LOG_TAG                "drv.epic"
+    #undef LOG_TAG
 #endif
+#define LOG_TAG                   "drv.epic"
 #include "log.h"
 
 #ifndef __DEBUG__
@@ -61,9 +66,22 @@ extern "C" {
 #ifdef DRV_EPIC_NEW_API
 
 #define render_list_pool_max    2
-#define letter_pool_max         800//800
+#ifdef DRV_EPIC_LETTER_POOL_SIZE
+#define letter_pool_max         DRV_EPIC_LETTER_POOL_SIZE
+#else
+#define letter_pool_max         800
+#endif
+#ifdef DRV_EPIC_MASK_BUF_SIZE
+#define mask_buf_max_bytes      DRV_EPIC_MASK_BUF_SIZE
+#else
 #define mask_buf_max_bytes      (16*1024)
-#define mask_buf2_max_bytes     1600
+#endif
+#ifdef DRV_EPIC_ARC_CAP_MASK_BUF_SIZE
+#define mask_buf2_max_bytes     DRV_EPIC_ARC_CAP_MASK_BUF_SIZE
+#else
+/* Keep the default for builds without a generated capacity setting. */
+#define mask_buf2_max_bytes     (64 * 64)
+#endif
 #if defined(ROTATE_BUF_SIZE) && defined(ROTATE_BUF_IN_SRAM)
 #define rotate_buf_bytes   ROTATE_BUF_SIZE
 #else
@@ -135,6 +153,8 @@ typedef struct
     uint32_t argb8888;
     rect_vertex_color_t *p_grad_color;
     const EPIC_AreaTypeDef *p_rect_area;
+    const EPIC_LayerConfigTypeDef *image;
+    uint32_t fill_bg; /* Rectangle color and image share the geometry mask. */
 } draw_rect_dsc_t;
 #endif /*DRV_EPIC_NEW_API*/
 
@@ -274,12 +294,17 @@ typedef struct
 */
 
 #if defined(DRV_EPIC_ALLOC_USE_ANIM_HEAP)
+/* Temporary buffers come from app_mem's reusable animation heap. */
 #include "app_mem.h"
 #define epic_malloc          app_anim_alloc
 #define epic_realloc         app_anim_realloc
 #define epic_calloc          app_anim_calloc
 #define epic_free            app_anim_free
-#elif defined(SOLUTION)
+#elif defined(PKG_USING_LITTLEVGL2RTT)
+/*
+* Use the application allocator of app_mem: a request is served from the
+ * registered block memory pool first and falls back to the system heap.
+ */
 #include "app_mem.h"
 #define epic_malloc          app_malloc
 #define epic_realloc         app_realloc

@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+# One case, both ends ours: the peer board runs example/test/wifi_peer and raises the SoftAP, the
+# DUT board runs this sta example and joins it.
+
+tests:
+  - id: wifi_sta.peer
+    description: join the peer board's SoftAP; compare BSSID, lease and ping, then the drop
+    harness: pytest
+    project_dir: project
+    tags: [wifi, hardware, peer, rf]
+    timeout: 480
+    # The planner needs a platform for every case in the tree; the peer fixture decides
+    # whether this one actually runs on a given bench.
+    integration_platforms: [sf32lb57-lcd_n16r16_dpi]
+    harness_config:
+      fixture: wifi_peer:ap
+      pytest_root: pytest_peer
+
+  - id: wifi_sta.join
+    description: join the lab AP named by fixture wifi_ap:2g; check scan, join, status, DHCP+ping, weather and disconnect
+    harness: pytest
+    project_dir: project
+    tags: [wifi, hardware]
+    timeout: 600
+    # Credentials live outside the tree (params file), so this needs --params-file or
+    # SIFLI_TEST_PARAMS_FILE on the bench that runs it.
+    integration_platforms: [sf32lb57-lcd_n16r16_dpi]
+    harness_config:
+      fixture: wifi_ap:2g
+      pytest_root: pytest

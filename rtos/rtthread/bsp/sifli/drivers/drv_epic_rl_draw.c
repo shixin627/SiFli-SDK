@@ -5,9 +5,16 @@
  */
 #include "drv_epic.h"
 #if defined(DRV_EPIC_NEW_API) && defined(BSP_USING_EPIC)
+#include "mem_section.h"
 #include "drv_epic_private.h"
 #include "drv_epic_mask.h"
+#include "drv_epic_shadow_cache.h"
+#include "mem_section.h"
 #include "string.h"
+#include <math.h>
+#ifdef DRV_EPIC_ARC_MASK_VGLITE
+#include "drv_epic_arc_vglite.h"
+#endif
 
 #ifdef DRV_EPIC_NEW_API_DUAL_CORE_ACPU
     EPIC_DrvTypeDef *gp_drv_epic = NULL;
@@ -353,7 +360,7 @@ static inline void draw_rect2(EPIC_LayerConfigTypeDef *dst, const EPIC_AreaTypeD
     EPIC_AreaTypeDef com_area;
     if (HAL_EPIC_AreaIntersect(&com_area, p_fill_area, p_clip_area))
     {
-        draw_rect_dsc_t rect_desc;
+        draw_rect_dsc_t rect_desc = {0};
         rect_desc.is_grad = 0;
         rect_desc.p_grad_color = NULL;
         rect_desc.p_rect_area = NULL;
@@ -372,6 +379,47 @@ static inline void draw_rect3(EPIC_LayerConfigTypeDef *dst, const EPIC_AreaTypeD
         draw_rect(dst, p_mask_layer, &com_area, p_rect_desc);
 }
 
+/**
+ * Merge parent clipping coverage into the A8 mask used for image filling.
+ *
+ * Solid fills use a colored A8 foreground and a separate parent mask. Image
+ * fills use the image as the foreground, leaving only one EPIC mask layer
+ * for both shape and parent clipping. Multiply their coverage in place as
+ * (shape * parent + 127) / 255.
+ * No merge is needed when the parent mask is absent.
+ *
+ * @param mask   Writable A8 tile, already clipped to the parent mask area.
+ * @param parent Optional A8 parent mask; coordinates share the tile's space.
+ */
+static void merge_image_mask(EPIC_LayerConfigTypeDef *mask, const EPIC_LayerConfigTypeDef *parent)
+{
+    if (!parent || !parent->data) return;
+    for (int32_t row = 0; row < mask->height; row++)
+    {
+        uint8_t *coverage = mask->data + row * mask->total_width;
+        const uint8_t *source = parent->data +
+            (mask->y_offset + row - parent->y_offset) * parent->total_width +
+            mask->x_offset - parent->x_offset;
+        for (int32_t column = 0; column < mask->width; column++)
+            coverage[column] = ((uint32_t)coverage[column] * source[column] + 127) / 255;
+    }
+}
+
+#ifdef DRV_EPIC_SW_MASK_POOL_IN_PSRAM
+/* Only the render task uses this scratch line; DMA reads the ping-pong pool.
+ * Avoid repeated angle/radius mask reads and writes directly in PSRAM. */
+L1_NON_RET_BSS_SECT_BEGIN(drv_epic_mask_line)
+L1_NON_RET_BSS_SECT(drv_epic_mask_line, ALIGN(RT_ALIGN_SIZE) static uint8_t drv_epic_mask_line[EPIC_COORDINATES_MAX]);
+L1_NON_RET_BSS_SECT_END
+#endif
+
+/* Clean by address, including shared pools allocated by the other core.
+ * The platform helper is a no-op when write-back caching is disabled. */
+static inline void clean_software_mask(const EPIC_LayerConfigTypeDef *mask)
+{
+    mpu_dcache_clean(mask->data, mask->data_size);
+}
+
 static rt_err_t draw_masked_rect(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigTypeDef *p_extra_mask_layer,
                                  void *masks[], const EPIC_AreaTypeDef *p_draw_area, draw_rect_dsc_t *p_rect_desc,
                                  const EPIC_AreaTypeDef *p_circle_mask_area1,
@@ -382,12 +430,36 @@ static rt_err_t draw_masked_rect(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigT
 {
     HAL_StatusTypeDef ret;
     EPIC_LayerConfigTypeDef *p_rect_color_layer, *p_mask_layer;
-    EPIC_LayerConfigTypeDef input_layers[3];
+    EPIC_LayerConfigTypeDef input_layers[4];
     EPIC_LayerConfigTypeDef output_layer;
     EPIC_AreaTypeDef com_area;
+    const EPIC_LayerConfigTypeDef *image = p_rect_desc->image;
 
     if (!_layer_IntersectArea(dst, p_draw_area, &com_area))
         return RT_EOK;
+
+    if (image && !p_rect_desc->fill_bg && !_layer_IntersectArea(image, &com_area, &com_area)) return RT_EOK;
+    if ((image || p_rect_desc->is_grad) && p_extra_mask_layer && p_extra_mask_layer->data &&
+            !_layer_IntersectArea(p_extra_mask_layer, &com_area, &com_area)) return RT_EOK;
+    /* Honor the configured tile dimensions without exceeding either half
+     * of the A8 ping-pong pool or the EPIC coordinate limit. */
+    int32_t image_tile_width = MIN(ARC_IMG_TILE_WIDTH,
+                                  MIN(gp_drv_epic->dbg_mask_buf_pool_max / 2, EPIC_COORDINATES_MAX));
+    if (image && image_tile_width <= 0) return -RT_ENOMEM;
+    if (image && HAL_EPIC_AreaWidth(&com_area) > image_tile_width)
+    {
+        for (int32_t left = com_area.x0; left <= com_area.x1; left += image_tile_width)
+        {
+            EPIC_AreaTypeDef tile = com_area;
+            tile.x0 = left;
+            tile.x1 = MIN(left + image_tile_width - 1, com_area.x1);
+            rt_err_t result = draw_masked_rect(dst, p_extra_mask_layer, masks, &tile, p_rect_desc,
+                               p_circle_mask_area1, p_circle_mask_area2, p_circle_mask_buf,
+                               circle_mask_width);
+            if (result != RT_EOK) return result;
+        }
+        return RT_EOK;
+    }
 
     int32_t blend_h = HAL_EPIC_AreaHeight(&com_area);
     int32_t blend_w = HAL_EPIC_AreaWidth(&com_area);
@@ -396,10 +468,16 @@ static rt_err_t draw_masked_rect(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigT
     if (p_extra_mask_layer && (NULL == p_extra_mask_layer->data)) p_extra_mask_layer = NULL; //Disable mask layer if no data
 
     //ping-pong buffer for CPU and GPU paralell
-    int32_t  mask_buf_h = MIN((gp_drv_epic->dbg_mask_buf_pool_max / 2) / blend_w, blend_h);
-    RT_ASSERT(mask_buf_h > 0);
+    int32_t mask_buf_h = MIN((gp_drv_epic->dbg_mask_buf_pool_max / 2) / blend_w, blend_h);
+    if (image) mask_buf_h = MIN(mask_buf_h, ARC_IMG_TILE_HEIGHT);
+    /* Both ping-pong halves must fit at least one complete A8 row. */
+    if (mask_buf_h <= 0) return -RT_ENOMEM;
     drv_epic_mask_opa_t *mask_buf = (drv_epic_mask_opa_t *)gp_drv_epic->mask_buf_pool;
     drv_epic_mask_opa_t *mask_buf_ping_pong = mask_buf;
+    drv_epic_mask_opa_t *scratch_line = NULL;
+#ifdef DRV_EPIC_SW_MASK_POOL_IN_PSRAM
+    if (image) scratch_line = drv_epic_mask_line;
+#endif
 
     EPIC_AreaTypeDef mask_area = com_area;
     EPIC_AreaTypeDef fill_area = com_area;
@@ -407,14 +485,19 @@ static rt_err_t draw_masked_rect(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigT
 
 
     /*Inital mask layer*/
-    p_mask_layer = &input_layers[2];
+    p_mask_layer = &input_layers[image && p_rect_desc->fill_bg ? 3 : 2];
     HAL_EPIC_LayerConfigInit(p_mask_layer);
     p_mask_layer->color_mode = EPIC_INPUT_A8;
     p_mask_layer->width  = blend_w;
     p_mask_layer->total_width = p_mask_layer->width;
     p_mask_layer->x_offset = fill_area.x0;
 
-    if (p_rect_desc->is_grad)
+    if (image)
+    {
+        p_mask_layer->ax_mode = ALPHA_BLEND_MASK;
+        input_layers[1] = *image;
+    }
+    else if (p_rect_desc->is_grad)
     {
         p_mask_layer->ax_mode = ALPHA_BLEND_MASK;
 
@@ -452,17 +535,26 @@ static rt_err_t draw_masked_rect(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigT
     for (int32_t f = 0; f < blend_h;)
     {
         int32_t fill_h = MIN(mask_buf_h, blend_h - f);
+        /* Generate coverage in the inactive half while EPIC reads the other.
+         * Fence before submitting, rather than before generating this mask. */
         drv_epic_mask_opa_t *mask_buf_sub;
         drv_epic_mask_res_t mask_res = DRAW_MASK_RES_TRANSP;
+        int32_t first_covered_row = fill_h;
+        int32_t last_covered_row = -1;
 
 
         mask_area.y0 = fill_area.y0;
         mask_area.y1 = fill_area.y0;
 
         mask_buf_sub = mask_buf_ping_pong;
-        memset(mask_buf_sub, 0xff, blend_w * fill_h);
+        if (!scratch_line) memset(mask_buf_sub, 0xff, blend_w * fill_h);
         for (int32_t h = 0; h < fill_h; h++)
         {
+            if (scratch_line)
+            {
+                mask_buf_sub = scratch_line;
+                memset(mask_buf_sub, 0xff, blend_w);
+            }
             drv_epic_mask_res_t mask_res_sub = drv_epic_mask_apply(masks, mask_buf_sub, mask_area.x0, mask_area.y0, blend_w);
 
 
@@ -496,64 +588,129 @@ static rt_err_t draw_masked_rect(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigT
 
 
             if (mask_res_sub != DRAW_MASK_RES_TRANSP)
+            {
                 mask_res = mask_res_sub;
+                if (image)
+                {
+                    if (first_covered_row == fill_h) first_covered_row = h;
+                    last_covered_row = h;
+                }
+            }
             else
                 memset(mask_buf_sub, 0x00, blend_w);
 
+            if (scratch_line)
+            {
+                if (mask_res_sub != DRAW_MASK_RES_TRANSP && p_extra_mask_layer)
+                {
+                    const uint8_t *parent = p_extra_mask_layer->data +
+                        (mask_area.y0 - p_extra_mask_layer->y_offset) * p_extra_mask_layer->total_width +
+                        mask_area.x0 - p_extra_mask_layer->x_offset;
+                    for (int32_t x = 0; x < blend_w; x++)
+                        scratch_line[x] = ((uint32_t)scratch_line[x] * parent[x] + 127) / 255;
+                }
+                memcpy(mask_buf_ping_pong + h * blend_w, scratch_line, blend_w);
+            }
             mask_area.y0 ++;
             mask_area.y1 ++;
-            mask_buf_sub += blend_w;
+            if (!scratch_line) mask_buf_sub += blend_w;
         }
 
         fill_area.y1 =  fill_area.y0 + fill_h - 1;
         if (mask_res != DRAW_MASK_RES_TRANSP)
         {
+            /* Keep generation/ping-pong strides intact, but do not submit
+             * leading or trailing rows known to have zero coverage. */
+            int32_t row_offset = image ? first_covered_row : 0;
+            int32_t covered_h = image ? last_covered_row - first_covered_row + 1 : fill_h;
             //setup mask layer
-            p_mask_layer->data = (uint8_t *)mask_buf_ping_pong;
-            p_mask_layer->height = fill_h;
-            p_mask_layer->y_offset = fill_area.y0;
+            {
+                p_mask_layer->data = (uint8_t *)mask_buf_ping_pong + row_offset * blend_w;
+                p_mask_layer->height = covered_h;
+                p_mask_layer->y_offset = fill_area.y0 + row_offset;
+                p_mask_layer->data_size = blend_w * covered_h;
+            }
 
 
             //setup output_layer
             {
                 int16_t x_off = fill_area.x0 - dst->x_offset;
-                int16_t y_off = fill_area.y0 - dst->y_offset;
+                int16_t y_off = fill_area.y0 + row_offset - dst->y_offset;
 
                 output_layer.x_offset = dst->x_offset + x_off;
                 output_layer.y_offset = dst->y_offset + y_off;
                 output_layer.data     = dst->data + (y_off * dst->total_width + x_off) * dst_color_bytes;
-                output_layer.height   = fill_h;
+                output_layer.height   = covered_h;
             }
 
 
-            if (p_rect_desc->is_grad)
+            if (image)
+            {
+                if (!scratch_line) merge_image_mask(p_mask_layer, p_extra_mask_layer);
+                clean_software_mask(p_mask_layer);
+                /* Finish the previous job before handing over this half. This
+                 * also covers a HAL blend that clips to an empty operation. */
+                if (Call_Hal_Api(HAL_API_ALL_STOP, NULL, NULL, NULL) != HAL_OK)
+                    return -RT_ERROR;
+                input_layers[0] = output_layer;
+                uint8_t input_layer_num = 3;
+                if (p_rect_desc->fill_bg)
+                {
+                    /* The colored A8 layer and image mask read the same coverage. */
+                    input_layers[1] = *p_mask_layer;
+                    input_layers[1].ax_mode = ALPHA_BLEND_RGBCOLOR;
+                    input_layers[1].color_en = true;
+                    input_layers[1].alpha = (uint8_t)(p_rect_desc->argb8888 >> 24);
+                    input_layers[1].color_r = (uint8_t)(p_rect_desc->argb8888 >> 16);
+                    input_layers[1].color_g = (uint8_t)(p_rect_desc->argb8888 >> 8);
+                    input_layers[1].color_b = (uint8_t)p_rect_desc->argb8888;
+#if defined(SF32LB52X)
+                    /* 52X needs two blends, but neither changes the mask buffer. */
+                    ret = Call_Hal_Api(HAL_API_BLEND_EX, input_layers, (void *)2, &output_layer);
+                    if (ret != HAL_OK) return -RT_ERROR;
+                    input_layers[1] = *image;
+                    input_layers[2] = *p_mask_layer;
+#else
+                    input_layers[2] = *image;
+                    input_layer_num = 4;
+#endif
+                }
+                ret = Call_Hal_Api(HAL_API_BLEND_EX, input_layers, (void *)(uintptr_t)input_layer_num, &output_layer);
+                if (ret != HAL_OK) return -RT_ERROR;
+            }
+            else if (p_rect_desc->is_grad)
             {
                 if (p_extra_mask_layer)
                 {
-                    RT_ASSERT(0); //TODO, merge extra mask into p_mask_layer
+                    merge_image_mask(p_mask_layer, p_extra_mask_layer);
                 }
 
+                clean_software_mask(p_mask_layer);
                 input_layers[0] = output_layer; //Setup bg layer
                 ret =  Call_Hal_Api(HAL_API_BLEND_EX, input_layers, (void *)((uint32_t)3), &output_layer);
                 DRV_EPIC_ASSERT(HAL_OK == ret);
             }
             else
             {
+                clean_software_mask(p_mask_layer);
                 ret =  Call_Hal_Api(HAL_API_CONT_BLEND, p_mask_layer, p_extra_mask_layer, &output_layer);
                 DRV_EPIC_ASSERT(HAL_OK == ret);
             }
 
 
 
-            if (mask_buf_ping_pong == mask_buf)
-                mask_buf_ping_pong = mask_buf + (blend_w * mask_buf_h);
-            else
-                mask_buf_ping_pong = mask_buf;
+            {
+                if (mask_buf_ping_pong == mask_buf)
+                    mask_buf_ping_pong = mask_buf + (blend_w * mask_buf_h);
+                else
+                    mask_buf_ping_pong = mask_buf;
+            }
         }
         fill_area.y0 += fill_h;
         fill_area.y1 += fill_h;
         f += fill_h;
     }
+
 
     return RT_EOK;
 }
@@ -569,7 +726,7 @@ static inline rt_err_t draw_masked_rect2(EPIC_LayerConfigTypeDef *dst, const EPI
     EPIC_AreaTypeDef com_area;
     if (HAL_EPIC_AreaIntersect(&com_area, p_draw_area, p_clip_area))
     {
-        draw_rect_dsc_t rect_desc;
+        draw_rect_dsc_t rect_desc = {0};
         rect_desc.is_grad = 0;
         rect_desc.p_grad_color = NULL;
         rect_desc.p_rect_area = NULL;
@@ -600,7 +757,7 @@ static inline rt_err_t draw_masked_rect3(EPIC_LayerConfigTypeDef *dst, const EPI
 static rt_err_t draw_masked_rect4(EPIC_LayerConfigTypeDef *dst, EPIC_LayerConfigTypeDef *p_extra_mask_layer,
                                   void *masks[], const EPIC_AreaTypeDef *p_draw_area, uint32_t argb8888)
 {
-    draw_rect_dsc_t rect_desc;
+    draw_rect_dsc_t rect_desc = {0};
     rect_desc.is_grad = 0;
     rect_desc.p_grad_color = NULL;
     rect_desc.p_rect_area = NULL;
@@ -651,7 +808,149 @@ static void get_rounded_area(int16_t angle, int32_t radius, uint8_t thickness, E
 }
 
 
-static rt_err_t render_arc(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDef *dst, const EPIC_AreaTypeDef *p_clip_area)
+#ifdef DRV_EPIC_ARC_MASK_VGLITE
+static rt_err_t render_arc_vglite(drv_epic_operation *operation, EPIC_LayerConfigTypeDef *dst,
+                                 const EPIC_AreaTypeDef *clip)
+{
+    const EPIC_LayerConfigTypeDef *image = operation->desc.arc.image;
+    const EPIC_LayerConfigTypeDef *parent = &operation->mask;
+    EPIC_AreaTypeDef area;
+    if (!_layer_IntersectArea(dst, clip, &area) ||
+            !_layer_IntersectArea(image, &area, &area)) return RT_EOK;
+    if (parent->data && !_layer_IntersectArea(parent, &area, &area)) return RT_EOK;
+
+    if (Call_Hal_Api(HAL_API_ALL_STOP, NULL, NULL, NULL) != HAL_OK) return -RT_ERROR;
+    arc_job_t *job = NULL;
+    rt_err_t result = drv_epic_arc_vglite_prepare(operation, &job);
+    if (result != RT_EOK) return result;
+    uint8_t target_index = 0;
+    uint32_t pixel_bytes = HAL_EPIC_GetColorDepth(dst->color_mode) >> 3;
+    for (int32_t left = area.x0; left <= area.x1; left += ARC_IMG_TILE_WIDTH)
+    {
+        int32_t width = MIN(ARC_IMG_TILE_WIDTH, area.x1 - left + 1);
+        for (int32_t top = area.y0; top <= area.y1; top += ARC_IMG_TILE_HEIGHT)
+        {
+            int32_t height = MIN(ARC_IMG_TILE_HEIGHT, area.y1 - top + 1);
+            EPIC_LayerConfigTypeDef layers[3];
+            result = drv_epic_arc_vglite_render(job, left, top, width, height,
+                                               target_index, &layers[2]);
+            if (Call_Hal_Api(HAL_API_ALL_STOP, NULL, NULL, NULL) != HAL_OK)
+                return -RT_ERROR;
+            if (result != RT_EOK) goto done;
+            merge_image_mask(&layers[2], parent);
+            EPIC_LayerConfigTypeDef output = *dst;
+            output.data = dst->data +
+                ((top - dst->y_offset) * dst->total_width + left - dst->x_offset) * pixel_bytes;
+            output.x_offset = left;
+            output.y_offset = top;
+            output.width = width;
+            output.height = height;
+            layers[0] = output;
+            layers[1] = *image;
+            if (Call_Hal_Api(HAL_API_BLEND_EX, layers, (void *)3, &output) != HAL_OK)
+            {
+                result = -RT_ERROR;
+                goto done;
+            }
+            target_index ^= 1;
+        }
+    }
+done:
+    if (Call_Hal_Api(HAL_API_ALL_STOP, NULL, NULL, NULL) != HAL_OK) return -RT_ERROR;
+    drv_epic_arc_vglite_release(job);
+    return result;
+}
+#endif
+
+/* Bound the swept sector before generating A8 rows. Include the center for a
+ * conservative annular bound, plus fixed-point/AA edge coverage. */
+static bool clip_arc_sector(int32_t cx, int32_t cy, int32_t radius, int32_t width,
+                            uint16_t start, uint16_t end, bool rounded,
+                            EPIC_AreaTypeDef *clip)
+{
+    /* Large arcs are split by the backend; keep their existing clipping path. */
+    if (start == end || radius > EPIC_COORDINATES_MAX / 2) return true;
+    EPIC_AreaTypeDef bounds = {cx, cy, cx, cy};
+    uint16_t sweep = (end + 360 - start) % 360;
+    for (uint32_t i = 0; i < 6; i++)
+    {
+        uint16_t angle = i == 0 ? start : i == 1 ? end : (i - 2) * 90;
+        if (i >= 2 && (angle + 360 - start) % 360 > sweep) continue;
+        int32_t x = cx + ((radius * EPIC_TrigoCos(angle)) >> EPIC_TRIGO_SHIFT);
+        int32_t y = cy + ((radius * EPIC_TrigoSin(angle)) >> EPIC_TRIGO_SHIFT);
+        bounds.x0 = HAL_MIN(bounds.x0, x);
+        bounds.y0 = HAL_MIN(bounds.y0, y);
+        bounds.x1 = HAL_MAX(bounds.x1, x);
+        bounds.y1 = HAL_MAX(bounds.y1, y);
+    }
+    if (rounded)
+    {
+        for (uint32_t i = 0; i < 2; i++)
+        {
+            EPIC_AreaTypeDef cap;
+            get_rounded_area(i == 0 ? start : end, radius, width, &cap);
+            HAL_EPIC_AreaMove(&cap, cx, cy);
+            bounds.x0 = HAL_MIN(bounds.x0, cap.x0);
+            bounds.y0 = HAL_MIN(bounds.y0, cap.y0);
+            bounds.x1 = HAL_MAX(bounds.x1, cap.x1);
+            bounds.y1 = HAL_MAX(bounds.y1, cap.y1);
+        }
+    }
+    /* Clamp before assigning back to the coordinate type. */
+    clip->x0 = HAL_MAX(clip->x0, (int32_t)bounds.x0 - 2);
+    clip->y0 = HAL_MAX(clip->y0, (int32_t)bounds.y0 - 2);
+    clip->x1 = HAL_MIN(clip->x1, (int32_t)bounds.x1 + 2);
+    clip->y1 = HAL_MIN(clip->y1, (int32_t)bounds.y1 + 2);
+    return clip->x0 <= clip->x1 && clip->y0 <= clip->y1;
+}
+
+/* Only ARC writes mask_buf2_pool. Both the bitmap and this key are retained,
+ * so equal-width caps can be reused across render lists and sleep/resume. */
+L1_RET_BSS_SECT_BEGIN(drv_epic_arc_cap_key)
+L1_RET_BSS_SECT(drv_epic_arc_cap_key, static int32_t arc_cap_cached_width);
+L1_RET_BSS_SECT(drv_epic_arc_cap_key, static uint8_t *arc_cap_cached_pool);
+L1_RET_BSS_SECT_END
+static void prepare_arc_cap(int32_t width)
+{
+    if (arc_cap_cached_pool == gp_drv_epic->mask_buf2_pool && arc_cap_cached_width == width)
+    {
+        return;
+    }
+    drv_epic_mask_opa_t *circle_mask = (drv_epic_mask_opa_t *)gp_drv_epic->mask_buf2_pool;
+    /*
+        Avoid 'mask_buf2_pool' is still using by previous blending,
+        befre we overwrite it.
+    */
+    HAL_StatusTypeDef ret =  Call_Hal_Api(HAL_API_ALL_STOP, NULL, NULL, NULL);
+    DRV_EPIC_ASSERT(HAL_OK == ret);
+
+    memset(circle_mask, 0xff, width * width);
+
+    drv_epic_mask_area_t circle_area = {0, 0, width - 1, width - 1};
+    drv_epic_mask_radius_param_t circle_mask_param;
+    drv_epic_mask_radius_init(&circle_mask_param, &circle_area, width / 2, false);
+    void *circle_mask_list[2] = {&circle_mask_param, NULL};
+
+
+    drv_epic_mask_opa_t *circle_mask_tmp = circle_mask;
+    for (int32_t h = 0; h < width; h++)
+    {
+        drv_epic_mask_res_t res = drv_epic_mask_apply(circle_mask_list, circle_mask_tmp, 0, h, width);
+        if (res == DRAW_MASK_RES_TRANSP)
+        {
+            memset(circle_mask_tmp, 0x00, width);
+        }
+
+        circle_mask_tmp += width;
+    }
+
+    drv_epic_mask_free_param(&circle_mask_param);
+    arc_cap_cached_width = width;
+    arc_cap_cached_pool = gp_drv_epic->mask_buf2_pool;
+}
+
+static rt_err_t render_arc(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDef *dst,
+                           const EPIC_AreaTypeDef *p_clip_area)
 {
     int16_t center_x = p_operation->desc.arc.center_x;
     int16_t center_y = p_operation->desc.arc.center_y;
@@ -678,16 +977,26 @@ static rt_err_t render_arc(drv_epic_operation *p_operation, EPIC_LayerConfigType
     EPIC_AreaTypeDef clipped_area;
     if (!HAL_EPIC_AreaIntersect(&clipped_area, &area_out, p_clip_area)) return RT_EOK;
 
+#ifdef DRV_EPIC_ARC_MASK_VGLITE
+    if (p_operation->desc.arc.image)
+        return render_arc_vglite(p_operation, dst, &clipped_area);
+#endif
+
 
     EPIC_AreaTypeDef area_in;
     HAL_EPIC_AreaCopy(&area_in, &area_out);
-    area_in.x0 += p_operation->desc.arc.width;
-    area_in.y0 += p_operation->desc.arc.width;
-    area_in.x1 -= p_operation->desc.arc.width;
-    area_in.y1 -= p_operation->desc.arc.width;
+    area_in.x0 += width;
+    area_in.y0 += width;
+    area_in.x1 -= width;
+    area_in.y1 -= width;
 
     while (start_angle >= 360) start_angle -= 360;
     while (end_angle >= 360) end_angle -= 360;
+
+    bool arc_visible = clip_arc_sector(center_x, center_y, radius, width, start_angle, end_angle,
+                         p_operation->desc.arc.round_start || p_operation->desc.arc.round_end,
+                         &clipped_area);
+    if (!arc_visible) return RT_EOK;
 
 
 
@@ -700,37 +1009,12 @@ static rt_err_t render_arc(drv_epic_operation *p_operation, EPIC_LayerConfigType
             && (start_angle != end_angle) //Not draw round end points if it is an circle
        )
     {
+        if (p_operation->desc.arc.image && width * width > mask_buf2_max_bytes)
+            return -RT_ENOMEM;
         RT_ASSERT(width * width <= mask_buf2_max_bytes);
         circle_mask = (drv_epic_mask_opa_t *)gp_drv_epic->mask_buf2_pool;
 
-        /*
-            Avoid 'mask_buf2_pool' is still using by previous blending,
-            befre we overwrite it.
-        */
-        HAL_StatusTypeDef ret =  Call_Hal_Api(HAL_API_ALL_STOP, NULL, NULL, NULL);
-        DRV_EPIC_ASSERT(HAL_OK == ret);
-
-        memset(circle_mask, 0xff, width * width);
-
-        drv_epic_mask_area_t circle_area = {0, 0, width - 1, width - 1};
-        drv_epic_mask_radius_param_t circle_mask_param;
-        drv_epic_mask_radius_init(&circle_mask_param, &circle_area, width / 2, false);
-        void *circle_mask_list[2] = {&circle_mask_param, NULL};
-
-
-        drv_epic_mask_opa_t *circle_mask_tmp = circle_mask;
-        for (int32_t h = 0; h < width; h++)
-        {
-            drv_epic_mask_res_t res = drv_epic_mask_apply(circle_mask_list, circle_mask_tmp, 0, h, width);
-            if (res == DRAW_MASK_RES_TRANSP)
-            {
-                memset(circle_mask_tmp, 0x00, width);
-            }
-
-            circle_mask_tmp += width;
-        }
-
-        drv_epic_mask_free_param(&circle_mask_param);
+        prepare_arc_cap(width);
 
         get_rounded_area(start_angle, radius, width, &round_area_1);
         HAL_EPIC_AreaMove(&round_area_1, center_x, center_y);
@@ -767,13 +1051,14 @@ static rt_err_t render_arc(drv_epic_operation *p_operation, EPIC_LayerConfigType
         mask_counts++;
     }
 
-    draw_rect_dsc_t rect_desc;
+    draw_rect_dsc_t rect_desc = {0};
     rect_desc.is_grad = 0;
     rect_desc.p_grad_color = NULL;
     rect_desc.p_rect_area = NULL;
     rect_desc.argb8888 = p_operation->desc.arc.argb8888;
+    rect_desc.image = p_operation->desc.arc.image;
 
-    draw_masked_rect(dst, &p_operation->mask,
+    rt_err_t result = draw_masked_rect(dst, &p_operation->mask,
                      mask_list, &clipped_area, &rect_desc,
                      &round_area_1, &round_area_2,
                      circle_mask,
@@ -783,7 +1068,268 @@ static rt_err_t render_arc(drv_epic_operation *p_operation, EPIC_LayerConfigType
 
     for (int32_t i = 0; i < mask_counts; i++) drv_epic_mask_free_param(mask_list[i]);
 
-    return RT_EOK;
+    return result;
+}
+
+/* Return true when the solid background and image can be drawn in one masked
+ * traversal.  Requires no gradient, no operation mask, and symmetric corners. */
+static bool rectangle_image_fill_bg(const drv_epic_operation *operation)
+{
+    const drv_epic_rect_image_t *image = operation->desc.rectangle.bg_image;
+    return image && !operation->desc.rectangle.grad_color_en &&
+           (operation->desc.rectangle.argb8888 >> 24) > EPIC_OPA_MIN &&
+           !operation->mask.data &&
+           operation->desc.rectangle.top_fillet == operation->desc.rectangle.bot_fillet;
+}
+
+/* Draw the rectangle background image.  Walks the tile grid for tiled images,
+ * or draws once for centered images.  fill_bg keeps the solid color in the
+ * same traversal so both layers share one geometry mask. */
+static rt_err_t render_rectangle_image(drv_epic_operation *operation, EPIC_LayerConfigTypeDef *dst,
+                                     const EPIC_AreaTypeDef *clip)
+{
+    drv_epic_rect_image_t *image = operation->desc.rectangle.bg_image;
+    if (!image) return RT_EOK;
+    bool fill_bg = rectangle_image_fill_bg(operation);
+
+    EPIC_AreaTypeDef area;
+    if (!_layer_IntersectArea(dst, clip, &area)) return RT_EOK;
+    EPIC_LayerConfigTypeDef *parent = &operation->mask;
+    if (parent->data && !_layer_IntersectArea(parent, &area, &area)) return RT_EOK;
+    if (!fill_bg && !image->tiled && !_layer_IntersectArea(&image->layer, &area, &area)) return RT_EOK;
+
+    int32_t image_w = image->layer.width;
+    int32_t image_h = image->layer.height;
+    if (image_w <= 0 || image_h <= 0) return -RT_EINVAL;
+
+    int32_t first_x = image->layer.x_offset;
+    int32_t first_y = image->layer.y_offset;
+    if (image->tiled)
+    {
+        first_x += (area.x0 - first_x) / image_w * image_w;
+        first_y += (area.y0 - first_y) / image_h * image_h;
+    }
+
+    drv_epic_mask_radius_param_t radius_mask;
+    void *masks[2] = {NULL, NULL};
+    if (operation->desc.rectangle.radius)
+    {
+        drv_epic_mask_radius_init2(&radius_mask, &operation->desc.rectangle.area,
+                                  operation->desc.rectangle.radius, false);
+        masks[0] = &radius_mask;
+    }
+    rt_err_t result = RT_EOK;
+    draw_rect_dsc_t rect_desc = {0};
+    rect_desc.fill_bg = fill_bg;
+    rect_desc.argb8888 = operation->desc.rectangle.argb8888;
+    if (fill_bg && !image->tiled)
+    {
+        /* Keep the background outside a centered image in the same traversal. */
+        rect_desc.image = &image->layer;
+        result = draw_masked_rect(dst, parent, masks, &area, &rect_desc,
+                                  NULL, NULL, NULL, 0);
+        goto done;
+    }
+    for (int32_t y = first_y; y <= area.y1; y += image_h)
+    {
+        for (int32_t x = first_x; x <= area.x1; x += image_w)
+        {
+            EPIC_LayerConfigTypeDef source = image->layer;
+            source.x_offset = x;
+            source.y_offset = y;
+            EPIC_AreaTypeDef visible;
+            if (!_layer_IntersectArea(&source, &area, &visible)) continue;
+            rect_desc.image = &source;
+            result = draw_masked_rect(dst, parent, masks, &visible, &rect_desc,
+                                      NULL, NULL, NULL, 0);
+            if (result != RT_EOK) goto done;
+            if (!image->tiled) break;
+        }
+        if (!image->tiled) break;
+    }
+done:
+    if (masks[0]) drv_epic_mask_free_param(&radius_mask);
+    return result;
+}
+
+static int32_t gradient_index(float t, uint8_t extend)
+{
+    int32_t index = (int32_t)floorf(t * 256.0f);
+    if (extend == 1) return index & 255;
+    if (extend == 2)
+    {
+        index &= 511;
+        return index > 255 ? index ^ 511 : index;
+    }
+    return index < 0 ? 0 : (index > 255 ? 255 : index);
+}
+
+static uint32_t gradient_color(const drv_epic_gradient_t *g, int32_t index, int32_t range)
+{
+    const drv_epic_gradient_stop_t *stops = g->stops;
+    uint32_t lo = 0;
+    uint32_t hi = g->stop_count - 1;
+    uint32_t mix = 0;
+
+    if (g->stop_count > 1 && index > ((int32_t)stops[0].frac * range >> 8) &&
+        index < ((int32_t)stops[hi].frac * range >> 8))
+    {
+        for (uint32_t i = 1; i <= hi; i++)
+        {
+            if (index <= ((int32_t)stops[i].frac * range >> 8))
+            {
+                lo = i - 1;
+                hi = i;
+                int32_t start = (int32_t)stops[lo].frac * range >> 8;
+                int32_t span = ((int32_t)stops[hi].frac * range >> 8) - start;
+                if (span) mix = ((uint32_t)(index - start) * 255) / span;
+                break;
+            }
+        }
+    }
+    else if (index >= ((int32_t)stops[hi].frac * range >> 8)) lo = hi;
+
+    const drv_epic_gradient_stop_t *a = &stops[lo];
+    const drv_epic_gradient_stop_t *b = &stops[hi];
+    uint32_t inv = 255 - mix;
+    uint32_t r = (a->r * inv + b->r * mix + 127) / 255;
+    uint32_t green = (a->g * inv + b->g * mix + 127) / 255;
+    uint32_t blue = (a->b * inv + b->b * mix + 127) / 255;
+    uint32_t alpha = (a->opa * inv + b->opa * mix + 127) / 255;
+    alpha = (alpha * g->opa + 127) / 255;
+    return (alpha << 24) | (r << 16) | (green << 8) | blue;
+}
+
+static float gradient_parameter(const drv_epic_gradient_t *g, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    const float px = (float)x;
+    const float py = (float)y;
+    if (g->direction == 1) return h > 1 ? py / (float)(h - 1) : 0.0f;
+    if (g->direction == 2) return w > 1 ? px / (float)(w - 1) : 0.0f;
+    if (g->direction == 3)
+    {
+        float sx = g->p[0], sy = g->p[1];
+        float dx = (float)g->p[2] - sx, dy = (float)g->p[3] - sy;
+        float len2 = dx * dx + dy * dy;
+        return len2 > 0.0f ? ((px - sx) * dx + (py - sy) * dy) / len2 : 0.0f;
+    }
+    if (g->direction == 4)
+    {
+        float x0 = g->p[0], y0 = g->p[1], x1 = g->p[4], y1 = g->p[5];
+        float r0x = (float)g->p[2] - x0, r0y = (float)g->p[3] - y0;
+        float r1x = (float)g->p[6] - x1, r1y = (float)g->p[7] - y1;
+        float r0 = sqrtf(r0x * r0x + r0y * r0y);
+        float r1 = sqrtf(r1x * r1x + r1y * r1y);
+        float qx = px - x0, qy = py - y0;
+        float dx = x1 - x0, dy = y1 - y0, dr = r1 - r0;
+        /* Concentric shrinking circles need the signed radius difference,
+         * not the larger of two algebraic roots. */
+        if (dx == 0.0f && dy == 0.0f)
+            return dr != 0.0f ? (sqrtf(qx * qx + qy * qy) - r0) / dr : 0.0f;
+        float aa = dx * dx + dy * dy - dr * dr;
+        float bb = -2.0f * (qx * dx + qy * dy + r0 * dr);
+        float cc = qx * qx + qy * qy - r0 * r0;
+        if (fabsf(aa) < 0.0001f)
+            return fabsf(bb) < 0.0001f ? 0.0f : -cc / bb;
+        float det = bb * bb - 4.0f * aa * cc;
+        if (det < 0.0f) return 0.0f;
+        float root = sqrtf(det);
+        return (-bb - root) / (2.0f * aa);
+    }
+    if (g->direction == 5)
+    {
+        float dx = px - g->p[0], dy = py - g->p[1];
+        if (dx == 0.0f && dy == 0.0f) return 0.0f;
+        float angle = atan2f(dy, dx) * 57.2957795131f;
+        if (angle < 0.0f) angle += 360.0f;
+        float start = g->start_angle % 360;
+        float end = g->end_angle % 360;
+        if (end <= start) end += 360.0f;
+        float delta = angle - start;
+        if (delta < 0.0f) delta += 360.0f;
+        return delta / (end - start);
+    }
+    return 0.0f;
+}
+
+static rt_err_t render_gradient(drv_epic_operation *op, EPIC_LayerConfigTypeDef *dst,
+                                const EPIC_AreaTypeDef *clip)
+{
+    drv_epic_gradient_t *g = &op->desc.fill.gradient;
+    EPIC_AreaTypeDef area;
+    if (!HAL_EPIC_AreaIntersect(&area, &g->area, clip)) return RT_EOK;
+    int32_t width = HAL_EPIC_AreaWidth(&area), height = HAL_EPIC_AreaHeight(&area);
+    uint32_t tile_w = MIN((uint32_t)width, ARC_IMG_TILE_WIDTH);
+    uint32_t tile_h = MIN((uint32_t)height, ARC_IMG_TILE_HEIGHT);
+    uint32_t *pixels = epic_malloc(tile_w * tile_h * sizeof(*pixels));
+    if (!pixels) return -RT_ENOMEM;
+
+    drv_epic_mask_radius_param_t radius_mask;
+    void *masks[2] = {0, 0};
+    int32_t radius = g->radius;
+    int32_t short_side = MIN(HAL_EPIC_AreaWidth(&g->area), HAL_EPIC_AreaHeight(&g->area));
+    if (radius > short_side / 2) radius = short_side / 2;
+    if (radius > 0)
+    {
+        drv_epic_mask_radius_init2(&radius_mask, &g->area, radius, false);
+        masks[0] = &radius_mask;
+    }
+
+    rt_err_t result = RT_EOK;
+    for (int32_t y = area.y0; y <= area.y1 && result == RT_EOK; y += tile_h)
+    {
+        int32_t th = MIN((int32_t)tile_h, area.y1 - y + 1);
+        for (int32_t x = area.x0; x <= area.x1 && result == RT_EOK; x += tile_w)
+        {
+            int32_t tw = MIN((int32_t)tile_w, area.x1 - x + 1);
+            for (int32_t row = 0; row < th; row++)
+            {
+                for (int32_t col = 0; col < tw; col++)
+                {
+                    int32_t local_x = x + col - g->area.x0;
+                    int32_t local_y = y + row - g->area.y0;
+                    int32_t range = 256;
+                    int32_t index;
+                    if (g->direction == 1 || g->direction == 2)
+                    {
+                        /* Simple LVGL gradients index a table of the axis length
+                         * and ignore extend; complex gradients use 256 entries. */
+                        range = g->direction == 1 ? HAL_EPIC_AreaHeight(&g->area) :
+                                                  HAL_EPIC_AreaWidth(&g->area);
+                        index = g->direction == 1 ? local_y : local_x;
+                    }
+                    else
+                    {
+                        float t = gradient_parameter(g, local_x, local_y,
+                                                     HAL_EPIC_AreaWidth(&g->area), HAL_EPIC_AreaHeight(&g->area));
+                        index = gradient_index(t, g->extend);
+                    }
+                    pixels[row * tw + col] = gradient_color(g, index, range);
+                }
+            }
+
+            EPIC_LayerConfigTypeDef image;
+            HAL_EPIC_LayerConfigInit(&image);
+            image.data = (uint8_t *)pixels;
+            image.color_mode = EPIC_COLOR_ARGB8888;
+            image.width = image.total_width = tw;
+            image.height = th;
+            image.x_offset = x;
+            image.y_offset = y;
+            image.alpha = EPIC_OPA_MAX;
+            image.data_size = tw * th * sizeof(*pixels);
+
+            draw_rect_dsc_t rect = {0};
+            rect.image = &image;
+            EPIC_AreaTypeDef tile = {x, y, x + tw - 1, y + th - 1};
+            result = draw_masked_rect(dst, &op->mask, masks, &tile, &rect, NULL, NULL, NULL, 0);
+            HAL_StatusTypeDef wait_ret = Call_Hal_Api(HAL_API_ALL_STOP, NULL, NULL, NULL);
+            if (wait_ret != HAL_OK && result == RT_EOK) result = -RT_ERROR;
+        }
+    }
+    if (radius > 0) drv_epic_mask_free_param(&radius_mask);
+    epic_free(pixels);
+    return result;
 }
 
 static rt_err_t render_rectangle(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDef *dst, const EPIC_AreaTypeDef *p_clip_area)
@@ -791,16 +1337,21 @@ static rt_err_t render_rectangle(drv_epic_operation *p_operation, EPIC_LayerConf
     const int32_t SPLIT_LIMIT = 100;
     EPIC_AreaTypeDef *p_rect_area = &p_operation->desc.rectangle.area;
     uint32_t color = p_operation->desc.rectangle.argb8888;
+    drv_epic_rect_image_t *image = p_operation->desc.rectangle.bg_image;
     int32_t coords_w = HAL_EPIC_AreaWidth(p_rect_area);
     int32_t coords_h = HAL_EPIC_AreaHeight(p_rect_area);
     EPIC_AreaTypeDef draw_area;
-    draw_rect_dsc_t rect_desc;
+    draw_rect_dsc_t rect_desc = {0};
 
     if (!HAL_EPIC_AreaIntersect(&draw_area, p_rect_area, p_clip_area))  return RT_EOK;
 
+    if (image && ((color >> 24) == 0 || rectangle_image_fill_bg(p_operation)))
+        return render_rectangle_image(p_operation, dst, &draw_area);
+
     rect_desc.is_grad = p_operation->desc.rectangle.grad_color_en;
     rect_desc.p_grad_color = &p_operation->desc.rectangle.grad_color;
-    rect_desc.p_rect_area = p_rect_area;
+    rect_desc.p_rect_area = p_operation->desc.rectangle.grad_area_en ?
+                            &p_operation->desc.rectangle.grad_area : p_rect_area;
     rect_desc.argb8888 = p_operation->desc.rectangle.argb8888;
 
     /*Get the real radius*/
@@ -930,7 +1481,7 @@ static rt_err_t render_rectangle(drv_epic_operation *p_operation, EPIC_LayerConf
 
         drv_epic_mask_free_param(&mask_out_param);
     }
-    return RT_EOK;
+    return render_rectangle_image(p_operation, dst, &draw_area);
 }
 
 static rt_err_t render_border_complex(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDef *dst,  const EPIC_AreaTypeDef *p_clip_area,
@@ -1211,6 +1762,198 @@ static rt_err_t render_border(drv_epic_operation *p_operation, EPIC_LayerConfigT
     return RT_EOK;
 }
 
+/* Shadow coverage is built in the render layer and passed through the same
+ * masked-rectangle path as rounded backgrounds and borders.  Keeping the
+ * mask list local is important: all descriptors are consumed synchronously
+ * by draw_masked_rect(). */
+typedef struct
+{
+    drv_epic_mask_common_dsc_t dsc;
+    EPIC_AreaTypeDef area;
+    uint8_t *data;
+    int32_t size;
+} shadow_mask_t;
+
+static drv_epic_mask_res_t shadow_mask_apply(uint8_t *buf, int32_t x, int32_t y,
+                                             int32_t len, void *param)
+{
+    shadow_mask_t *m = param;
+    bool changed = false;
+    for (int32_t i = 0; i < len; i++)
+    {
+        int32_t dx = MIN(x + i - m->area.x0, m->area.x1 - x - i);
+        int32_t dy = MIN(y - m->area.y0, m->area.y1 - y);
+        int32_t ix = m->size - 1 - MIN(dx, m->size - 1);
+        int32_t iy = MIN(dy, m->size - 1);
+        uint8_t c = (dx >= m->size && dy >= m->size) ? 255 : m->data[iy * m->size + ix];
+        uint8_t v = (uint16_t)buf[i] * c / 255;
+        changed |= v != buf[i];
+        buf[i] = v;
+    }
+    return changed ? DRAW_MASK_RES_CHANGED : DRAW_MASK_RES_FULL_COVER;
+}
+
+static void shadow_blur_corner(uint32_t size, uint32_t sw, uint16_t *buf, uint16_t *line)
+{
+    int32_t left = (int32_t)(sw >> 1) - ((sw & 1) ? 0 : 1);
+    int32_t right = sw >> 1;
+    for (uint32_t y = 0; y < size; y++)
+    {
+        uint16_t *row = buf + y * size;
+        int32_t value = row[size - 1] * (int32_t)sw;
+        for (int32_t x = (int32_t)size - 1; x >= 0; x--)
+        {
+            line[x] = value;
+            value -= x + right < (int32_t)size ? row[x + right] : 0;
+            value += x - left - 1 < 0 ? row[0] : row[x - left - 1];
+        }
+        memcpy(row, line, size * sizeof(*line));
+    }
+    uint32_t max = 255u << 6, max_div = max / sw;
+    for (uint32_t i = 0; i < size * size; i++)
+        if (buf[i]) buf[i] = buf[i] == max ? max_div : buf[i] / sw;
+    for (uint32_t x = 0; x < size; x++)
+    {
+        int32_t value = buf[x] * (int32_t)sw;
+        for (uint32_t y = 0; y < size; y++)
+        {
+            line[y] = value < 0 ? 0 : (uint16_t)(value >> 6);
+            value -= y <= right ? buf[y * size + x] : buf[(y - right) * size + x];
+            value += y + left + 1 < size ? buf[(y + left + 1) * size + x] : buf[(size - 1) * size + x];
+        }
+        for (uint32_t y = 0; y < size; y++) buf[y * size + x] = line[y];
+    }
+}
+
+typedef struct
+{
+    EPIC_AreaTypeDef core;
+    int32_t width;
+    int32_t radius;
+    int32_t size;
+} shadow_mask_generate_ctx_t;
+
+/* Generate the blurred A8 corner mask shared by shadow render operations. */
+static rt_err_t shadow_mask_generate(uint8_t *mask_buf, void *user_data)
+{
+    shadow_mask_generate_ctx_t *ctx = user_data;
+    int32_t size = ctx->size;
+    int32_t width = ctx->width;
+    int32_t radius = ctx->radius;
+    uint16_t *coverage = epic_malloc((size_t)size * size * sizeof(*coverage));
+    uint16_t *line = epic_malloc((size_t)size * sizeof(*line));
+    uint8_t *coverage_line = epic_malloc((size_t)size);
+    if (!coverage || !line || !coverage_line)
+    {
+        epic_free(coverage);
+        epic_free(line);
+        epic_free(coverage_line);
+        return -RT_ENOMEM;
+    }
+
+    EPIC_AreaTypeDef corner = ctx->core;
+    corner.x1 = width / 2 + radius - 1 - ((width & 1) ? 0 : 1);
+    corner.y0 = width / 2 + 1;
+    corner.x0 = corner.x1 - HAL_EPIC_AreaWidth(&ctx->core);
+    corner.y1 = corner.y0 + HAL_EPIC_AreaHeight(&ctx->core);
+    drv_epic_mask_radius_param_t rounded;
+    drv_epic_mask_radius_init2(&rounded, &corner, radius, false);
+    void *corner_masks[] = {&rounded, NULL};
+    int32_t blur = width == 1 ? 1 : width >> 1;
+    for (int32_t y = 0; y < size; y++)
+    {
+        memset(coverage_line, 255, size);
+        if (drv_epic_mask_apply(corner_masks, coverage_line, 0, y, size) == DRAW_MASK_RES_TRANSP)
+            memset(coverage_line, 0, size);
+        for (int32_t x = 0; x < size; x++) coverage[y * size + x] = (coverage_line[x] << 6) / blur;
+    }
+    if (blur > 1)
+    {
+        shadow_blur_corner(size, blur, coverage, line);
+        blur += width & 1;
+        if (blur > 1)
+        {
+            for (int32_t i = 0; i < size * size; i++)
+                coverage[i] = coverage[i] ? ((coverage[i] == 255) ? (255u << 6) / blur : (coverage[i] << 6) / blur) : 0;
+            shadow_blur_corner(size, blur, coverage, line);
+        }
+    }
+    drv_epic_mask_free_param(&rounded);
+    for (int32_t i = 0; i < size * size; i++)
+        mask_buf[i] = width < 4 ? coverage[i] >> 6 : coverage[i];
+
+    epic_free(line);
+    epic_free(coverage);
+    epic_free(coverage_line);
+    return RT_EOK;
+}
+
+static rt_err_t render_shadow(drv_epic_operation *op, EPIC_LayerConfigTypeDef *dst,
+                              const EPIC_AreaTypeDef *clip)
+{
+    int32_t width = op->desc.shadow.width;
+    uint8_t opa = (uint8_t)(op->desc.shadow.argb8888 >> 24);
+    if (width <= 0 || opa <= EPIC_OPA_MIN) return RT_EOK;
+
+    EPIC_AreaTypeDef core = op->desc.shadow.area;
+    HAL_EPIC_AreaMove(&core, op->desc.shadow.ofs_x, op->desc.shadow.ofs_y);
+    core.x0 -= op->desc.shadow.spread;
+    core.y0 -= op->desc.shadow.spread;
+    core.x1 += op->desc.shadow.spread;
+    core.y1 += op->desc.shadow.spread;
+    int32_t half = width / 2 + 1;
+    EPIC_AreaTypeDef outer = core;
+    outer.x0 -= half; outer.y0 -= half;
+    outer.x1 += half; outer.y1 += half;
+    EPIC_AreaTypeDef area;
+    if (!HAL_EPIC_AreaIntersect(&area, &outer, clip)) return RT_EOK;
+
+    int32_t radius = MAX(0, MIN(op->desc.shadow.radius + op->desc.shadow.spread,
+                         MIN(HAL_EPIC_AreaWidth(&core), HAL_EPIC_AreaHeight(&core)) / 2));
+    int32_t size = width + radius;
+    if (size <= 0 || (size_t)size > SIZE_MAX / (size_t)size / sizeof(uint16_t)) return -RT_EINVAL;
+    int32_t tile_width = gp_drv_epic->dbg_mask_buf_pool_max / 2;
+    if (tile_width <= 0) return -RT_ENOMEM;
+
+    shadow_mask_generate_ctx_t generate_ctx = {core, width, radius, size};
+    drv_epic_shadow_cache_key_t key =
+    {
+        .width = width,
+        .radius = radius,
+        .core_width = HAL_EPIC_AreaWidth(&core),
+        .core_height = HAL_EPIC_AreaHeight(&core),
+        .size = size,
+    };
+    uint8_t *mask_buf;
+    rt_err_t result = drv_epic_shadow_cache_acquire(&key, (size_t)size * size,
+                                                    shadow_mask_generate, &generate_ctx, &mask_buf);
+    if (result != RT_EOK) return result;
+
+    /* Corner mask coordinates are reflected around the full shadow bounds. */
+    EPIC_AreaTypeDef shadow = outer;
+    drv_epic_mask_radius_param_t hole;
+    EPIC_AreaTypeDef hole_area = op->desc.shadow.area;
+    hole_area.x0++; hole_area.y0++; hole_area.x1--; hole_area.y1--;
+    drv_epic_mask_radius_init2(&hole, &hole_area, op->desc.shadow.radius, true);
+    shadow_mask_t sm = {{shadow_mask_apply, DRAW_MASK_TYPE_MAP}, shadow, mask_buf, size};
+    void *masks[] = {&sm, &hole, NULL};
+    draw_rect_dsc_t rect = {0};
+    rect.argb8888 = op->desc.shadow.argb8888;
+    result = RT_EOK;
+    for (int32_t x = area.x0; x <= area.x1; x += tile_width)
+    {
+        EPIC_AreaTypeDef tile = area;
+        tile.x0 = x;
+        tile.x1 = MIN(area.x1, x + tile_width - 1);
+        result = draw_masked_rect(dst, &op->mask, masks, &tile, &rect,
+                                  NULL, NULL, NULL, 0);
+        if (result != RT_EOK) break;
+    }
+    drv_epic_mask_free_param(&hole);
+    drv_epic_shadow_cache_release(mask_buf);
+    return result;
+}
+
 
 
 static rt_err_t render_line_hor(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDef *dst, const EPIC_AreaTypeDef *p_clip_area)
@@ -1236,7 +1979,7 @@ static rt_err_t render_line_hor(drv_epic_operation *p_operation, EPIC_LayerConfi
     /*If there is no mask then simply draw a rectangle*/
     if (!dashed)
     {
-        draw_rect_dsc_t rect_desc;
+        draw_rect_dsc_t rect_desc = {0};
         rect_desc.is_grad = 0;
         rect_desc.p_grad_color = NULL;
         rect_desc.p_rect_area = NULL;
@@ -1337,7 +2080,7 @@ static rt_err_t render_line_ver(drv_epic_operation *p_operation, EPIC_LayerConfi
     /*If there is no mask then simply draw a rectangle*/
     if (!dashed)
     {
-        draw_rect_dsc_t rect_desc;
+        draw_rect_dsc_t rect_desc = {0};
         rect_desc.is_grad = 0;
         rect_desc.p_grad_color = NULL;
         rect_desc.p_rect_area = NULL;
@@ -1615,7 +2358,7 @@ static rt_err_t render_line(drv_epic_operation *p_operation, EPIC_LayerConfigTyp
                     mask_list[1] = &mask_line_param;
                 }
 
-                draw_masked_rect4(dst, NULL,
+                draw_masked_rect4(dst, &p_operation->mask,
                                   mask_list, &clip_line, p_operation->desc.line.argb8888);
                 drv_epic_mask_free_param(&mask_out_param);
 
@@ -1662,7 +2405,7 @@ static rt_err_t render_line(drv_epic_operation *p_operation, EPIC_LayerConfigTyp
                     mask_list[1] = &mask_line_param;
                 }
 
-                draw_masked_rect4(dst, NULL,
+                draw_masked_rect4(dst, &p_operation->mask,
                                   mask_list, &clip_line, p_operation->desc.line.argb8888);
                 drv_epic_mask_free_param(&mask_out_param);
 
@@ -1938,13 +2681,20 @@ static void render_image(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDe
 }
 
 
-static void render_fill(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDef *dst, const EPIC_AreaTypeDef *p_clip_area)
+static rt_err_t render_fill(drv_epic_operation *p_operation, EPIC_LayerConfigTypeDef *dst,
+                        const EPIC_AreaTypeDef *p_clip_area)
 {
+    if (p_operation->desc.fill.type == DRV_EPIC_FILL_GRADIENT)
+    {
+        return render_gradient(p_operation, dst, p_clip_area);
+    }
+
     uint32_t argb8888 = (((uint32_t)p_operation->desc.fill.opa) << 24)
                         | (((uint32_t)p_operation->desc.fill.r) << 16)
                         | (((uint32_t)p_operation->desc.fill.g) << 8)
                         | (((uint32_t)p_operation->desc.fill.b) << 0);
     draw_fill(dst, &p_operation->mask, p_clip_area, argb8888);
+    return RT_EOK;
 }
 
 
@@ -2163,20 +2913,36 @@ static rt_err_t render(drv_epic_render_list_t list)
                     break;
 
                 case DRV_EPIC_DRAW_ARC:
-                    render_arc(p_operation, dst, &intersect_area);
+                {
+                    rt_err_t result = render_arc(p_operation, dst, &intersect_area);
+                    if (result != RT_EOK)
+                    {
+                        LOG_E("arc render failed: %d", result);
+                        Call_Hal_Api(HAL_API_ALL_STOP, NULL, NULL, NULL);
+                        return result;
+                    }
                     break;
+                }
 
                 case DRV_EPIC_DRAW_RECT:
                     render_rectangle(p_operation, dst, &intersect_area);
-                    break;
+                    break;                
 
                 case DRV_EPIC_DRAW_IMAGE:
                     render_image(p_operation, dst, &intersect_area);
                     break;
 
                 case DRV_EPIC_DRAW_FILL:
-                    render_fill(p_operation, dst, &intersect_area);
+                {
+                    rt_err_t result = render_fill(p_operation, dst, &intersect_area);
+                    if (result != RT_EOK)
+                    {
+                        LOG_E("fill render failed: %d", result);
+                        Call_Hal_Api(HAL_API_ALL_STOP, NULL, NULL, NULL);
+                        return result;
+                    }
                     break;
+                }
 
                 case DRV_EPIC_DRAW_LINE:
                 {
@@ -2193,6 +2959,12 @@ static rt_err_t render(drv_epic_render_list_t list)
                 case DRV_EPIC_DRAW_BORDER:
                     render_border(p_operation, dst, &intersect_area);
                     break;
+
+                case DRV_EPIC_DRAW_SHADOW:
+                {
+                    render_shadow(p_operation, dst, &intersect_area);
+                    break;
+                }
 
                 case DRV_EPIC_DRAW_POLYGON:
                     render_polygon(p_operation, dst, &intersect_area);
@@ -2237,8 +3009,8 @@ static rt_err_t render_list(priv_render_list_t *rl)
 
     rt_err_t ret;
 
-    /* If both the width and height do not exceed the maximum values, render directly. */
-    if (rl->dst.width <= EPIC_COORDINATES_MAX && rl->dst.height <= EPIC_COORDINATES_MAX)
+    /* If the width do not exceed the maximum values, render directly. */
+    if (rl->dst.width <= EPIC_COORDINATES_MAX)
     {
         return render((drv_epic_render_list_t)rl);
     }
@@ -2250,34 +3022,26 @@ static rt_err_t render_list(priv_render_list_t *rl)
            the data will be restored, and these data will be used for subsequent operations.*/
         EPIC_LayerConfigTypeDef dst = rl->dst;
 
-        /* Calculate the maximum value of rows/columns */
+        /* Calculate the maximum value of columns */
         int16_t max_columns = rl->dst.x_offset + rl->dst.width - 1;
-        int16_t max_rows = rl->dst.y_offset + rl->dst.height - 1;
 
-        /* Vertical block rendering */
-        for (int16_t start_rows = dst.y_offset; start_rows <= max_rows; start_rows += EPIC_COORDINATES_MAX)
+        render_area.y0 = dst.y_offset;
+        render_area.y1 = dst.y_offset + dst.height - 1;
+
+        /* Horizontal block rendering */
+        for (int16_t start_columns = dst.x_offset; start_columns <= max_columns; start_columns += EPIC_COORDINATES_MAX)
         {
-            render_area.y0 = start_rows;
+            render_area.x0 = start_columns;
 
-            if (start_rows + EPIC_COORDINATES_MAX - 1 >= max_rows)
-                render_area.y1 = max_rows;
+            if (start_columns + EPIC_COORDINATES_MAX - 1 >= max_columns)
+                render_area.x1 = max_columns;
             else
-                render_area.y1 = start_rows + EPIC_COORDINATES_MAX - 1;
+                render_area.x1 = start_columns + EPIC_COORDINATES_MAX - 1;
 
-            /* Horizontal block rendering */
-            for (int16_t start_columns = dst.x_offset; start_columns <= max_columns; start_columns += EPIC_COORDINATES_MAX)
-            {
-                render_area.x0 = start_columns;
+            clip_layer_to_area((EPIC_BlendingDataType *)&rl->dst, (const uint8_t *)dst.data, dst.x_offset, dst.y_offset, &render_area);
 
-                if (start_columns + EPIC_COORDINATES_MAX - 1 >= max_columns)
-                    render_area.x1 = max_columns;
-                else
-                    render_area.x1 = start_columns + EPIC_COORDINATES_MAX - 1;
-
-                clip_layer_to_area((EPIC_BlendingDataType *)&rl->dst, (const uint8_t *)dst.data, dst.x_offset, dst.y_offset, &render_area);
-
-                ret = render((drv_epic_render_list_t)rl);
-            }
+            ret = render((drv_epic_render_list_t)rl);
+            if (ret != RT_EOK && ret != RT_EEMPTY) break;
         }
         rl->dst = dst;
     }
@@ -2410,7 +3174,8 @@ rt_err_t drv_epic_render_list_scale(void *p_drv_epic, void *list, void *p_scaled
             ; //Keep the height as max_row
         }
 
-        if (RT_EOK == render_list(rl))
+        ret = render_list(rl);
+        if (RT_EOK == ret)
         {
             //Update the changes from p_dst
             draw_img_op.desc.blend.layer.data = p_dst->data;
@@ -2420,10 +3185,8 @@ rt_err_t drv_epic_render_list_scale(void *p_drv_epic, void *list, void *p_scaled
 
             render_layer(&draw_img_op, &final_layer, &final_layer_clip_area);
         }
-        else
-        {
-            ;//Ignore EMPTY rendering
-        }
+        else if (ret != RT_EEMPTY)
+            break;
 
         if (gp_drv_epic->cur_buf == (uint8_t *)gp_drv_epic->buf1)
             gp_drv_epic->cur_buf = (uint8_t *)gp_drv_epic->buf2;

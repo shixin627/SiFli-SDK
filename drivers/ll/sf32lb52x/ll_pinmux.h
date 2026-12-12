@@ -118,8 +118,157 @@ static inline void ll_pinmux_config_pad(HPSYS_PINMUX_TypeDef *PINMUXx,
              HPSYS_PINMUX_PAD_SA00_FSEL_Msk) |
             cfg->input_en | cfg->pull | cfg->input_type | cfg->slew |
             cfg->drive;
+    /* MODIFY_REG writes SETMASK as-is: limit it to the fields of this API so a
+     * stray bit in a cfg field cannot reach POE or any other PAD bit. */
+    value &= mask;
 
     MODIFY_REG(*pad_reg, mask, value);
+}
+
+/**
+ * @brief Configure PAD drive strength.
+ * @param[in] PINMUXx PINMUX instance pointer.
+ * @param[in] pad_index PAD index (0..HPSYS_PAD_NUM-1).
+ * @param[in] drive Drive value from @ref LL_PINMUX_DRIVE.
+ */
+static inline void ll_pinmux_config_drive(HPSYS_PINMUX_TypeDef *PINMUXx,
+        uint32_t pad_index, uint32_t drive)
+{
+    __IO uint32_t *pad_reg;
+
+    if (ll_pinmux_is_valid_pad_index(pad_index) == 0U)
+    {
+        return;
+    }
+
+    pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
+    /* MODIFY_REG writes SETMASK as-is, so keep only the drive field bits. */
+    MODIFY_REG(*pad_reg,
+               HPSYS_PINMUX_PAD_SA00_DS0_Msk | HPSYS_PINMUX_PAD_SA00_DS1_Msk,
+               drive & (HPSYS_PINMUX_PAD_SA00_DS0_Msk | HPSYS_PINMUX_PAD_SA00_DS1_Msk));
+}
+
+/**
+ * @brief Configure PAD slew rate.
+ * @param[in] PINMUXx PINMUX instance pointer.
+ * @param[in] pad_index PAD index (0..HPSYS_PAD_NUM-1).
+ * @param[in] slew Slew rate from @ref LL_PINMUX_SLEW.
+ */
+static inline void ll_pinmux_set_slew_rate(HPSYS_PINMUX_TypeDef *PINMUXx,
+        uint32_t pad_index, uint32_t slew)
+{
+    __IO uint32_t *pad_reg;
+
+    if (ll_pinmux_is_valid_pad_index(pad_index) == 0U)
+    {
+        return;
+    }
+
+    pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
+    MODIFY_REG(*pad_reg, HPSYS_PINMUX_PAD_SA00_SR_Msk,
+               slew & HPSYS_PINMUX_PAD_SA00_SR_Msk);
+}
+
+/**
+ * @brief Configure PAD input type.
+ * @param[in] PINMUXx PINMUX instance pointer.
+ * @param[in] pad_index PAD index (0..HPSYS_PAD_NUM-1).
+ * @param[in] input_type Input type from @ref LL_PINMUX_INPUT_TYPE.
+ */
+static inline void ll_pinmux_set_input_type(HPSYS_PINMUX_TypeDef *PINMUXx,
+        uint32_t pad_index,
+        uint32_t input_type)
+{
+    __IO uint32_t *pad_reg;
+
+    if (ll_pinmux_is_valid_pad_index(pad_index) == 0U)
+    {
+        return;
+    }
+
+    pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
+    MODIFY_REG(*pad_reg, HPSYS_PINMUX_PAD_SA00_IS_Msk,
+               input_type & HPSYS_PINMUX_PAD_SA00_IS_Msk);
+}
+
+/**
+ * @brief Enable PAD input buffer.
+ * @param[in] PINMUXx PINMUX instance pointer.
+ * @param[in] pad_index PAD index (0..HPSYS_PAD_NUM-1).
+ */
+static inline void ll_pinmux_enable_input(HPSYS_PINMUX_TypeDef *PINMUXx,
+        uint32_t pad_index)
+{
+    __IO uint32_t *pad_reg;
+
+    if (ll_pinmux_is_valid_pad_index(pad_index) == 0U)
+    {
+        return;
+    }
+
+    pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
+    SET_BIT(*pad_reg, HPSYS_PINMUX_PAD_SA00_IE_Msk);
+}
+
+/**
+ * @brief Disable PAD input buffer.
+ * @param[in] PINMUXx PINMUX instance pointer.
+ * @param[in] pad_index PAD index (0..HPSYS_PAD_NUM-1).
+ */
+static inline void ll_pinmux_disable_input(HPSYS_PINMUX_TypeDef *PINMUXx,
+        uint32_t pad_index)
+{
+    __IO uint32_t *pad_reg;
+
+    if (ll_pinmux_is_valid_pad_index(pad_index) == 0U)
+    {
+        return;
+    }
+
+    pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
+    CLEAR_BIT(*pad_reg, HPSYS_PINMUX_PAD_SA00_IE_Msk);
+}
+
+/**
+ * @brief Query PAD input buffer enable state.
+ * @param[in] PINMUXx PINMUX instance pointer.
+ * @param[in] pad_index PAD index (0..HPSYS_PAD_NUM-1).
+ * @return Non-zero when input is enabled.
+ */
+static inline uint32_t ll_pinmux_is_input_enabled(HPSYS_PINMUX_TypeDef *PINMUXx,
+        uint32_t pad_index)
+{
+    __IO uint32_t *pad_reg;
+
+    if (ll_pinmux_is_valid_pad_index(pad_index) == 0U)
+    {
+        return 0U;
+    }
+
+    pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
+    return READ_BIT(*pad_reg, HPSYS_PINMUX_PAD_SA00_IE_Msk);
+}
+
+/**
+ * @brief Configure PAD pull-up/down state.
+ * @param[in] PINMUXx PINMUX instance pointer.
+ * @param[in] pad_index PAD index (0..HPSYS_PAD_NUM-1).
+ * @param[in] pull Pull value from @ref LL_PINMUX_PULL.
+ */
+static inline void ll_pinmux_config_pull(HPSYS_PINMUX_TypeDef *PINMUXx,
+        uint32_t pad_index, uint32_t pull)
+{
+    __IO uint32_t *pad_reg;
+
+    if (ll_pinmux_is_valid_pad_index(pad_index) == 0U)
+    {
+        return;
+    }
+
+    pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
+    MODIFY_REG(*pad_reg,
+               HPSYS_PINMUX_PAD_SA00_PE_Msk | HPSYS_PINMUX_PAD_SA00_PS_Msk,
+               pull & (HPSYS_PINMUX_PAD_SA00_PE_Msk | HPSYS_PINMUX_PAD_SA00_PS_Msk));
 }
 
 /**
@@ -141,7 +290,7 @@ static inline void ll_pinmux_set_fsel(HPSYS_PINMUX_TypeDef *PINMUXx,
     pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
     MODIFY_REG(*pad_reg, HPSYS_PINMUX_PAD_SA00_FSEL_Msk,
                (fsel << HPSYS_PINMUX_PAD_SA00_FSEL_Pos) &
-                   HPSYS_PINMUX_PAD_SA00_FSEL_Msk);
+               HPSYS_PINMUX_PAD_SA00_FSEL_Msk);
 }
 
 /**
@@ -151,7 +300,7 @@ static inline void ll_pinmux_set_fsel(HPSYS_PINMUX_TypeDef *PINMUXx,
  * @return Raw FSEL field value.
  */
 static inline uint32_t ll_pinmux_get_fsel(HPSYS_PINMUX_TypeDef *PINMUXx,
-                                          uint32_t pad_index)
+        uint32_t pad_index)
 {
     __IO uint32_t *pad_reg;
 
@@ -163,149 +312,6 @@ static inline uint32_t ll_pinmux_get_fsel(HPSYS_PINMUX_TypeDef *PINMUXx,
     pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
     return (*pad_reg & HPSYS_PINMUX_PAD_SA00_FSEL_Msk) >>
            HPSYS_PINMUX_PAD_SA00_FSEL_Pos;
-}
-
-/**
- * @brief Enable PAD input buffer.
- * @param[in] PINMUXx PINMUX instance pointer.
- * @param[in] pad_index PAD index (0..HPSYS_PAD_NUM-1).
- */
-static inline void ll_pinmux_enable_input(HPSYS_PINMUX_TypeDef *PINMUXx,
-                                          uint32_t pad_index)
-{
-    __IO uint32_t *pad_reg;
-
-    if (ll_pinmux_is_valid_pad_index(pad_index) == 0U)
-    {
-        return;
-    }
-
-    pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
-    SET_BIT(*pad_reg, HPSYS_PINMUX_PAD_SA00_IE_Msk);
-}
-
-/**
- * @brief Disable PAD input buffer.
- * @param[in] PINMUXx PINMUX instance pointer.
- * @param[in] pad_index PAD index (0..HPSYS_PAD_NUM-1).
- */
-static inline void ll_pinmux_disable_input(HPSYS_PINMUX_TypeDef *PINMUXx,
-                                           uint32_t pad_index)
-{
-    __IO uint32_t *pad_reg;
-
-    if (ll_pinmux_is_valid_pad_index(pad_index) == 0U)
-    {
-        return;
-    }
-
-    pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
-    CLEAR_BIT(*pad_reg, HPSYS_PINMUX_PAD_SA00_IE_Msk);
-}
-
-/**
- * @brief Query PAD input buffer enable state.
- * @param[in] PINMUXx PINMUX instance pointer.
- * @param[in] pad_index PAD index (0..HPSYS_PAD_NUM-1).
- * @return Non-zero when input is enabled.
- */
-static inline uint32_t ll_pinmux_is_input_enabled(HPSYS_PINMUX_TypeDef *PINMUXx,
-                                                  uint32_t pad_index)
-{
-    __IO uint32_t *pad_reg;
-
-    if (ll_pinmux_is_valid_pad_index(pad_index) == 0U)
-    {
-        return 0U;
-    }
-
-    pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
-    return READ_BIT(*pad_reg, HPSYS_PINMUX_PAD_SA00_IE_Msk);
-}
-
-/**
- * @brief Configure PAD pull-up/down state.
- * @param[in] PINMUXx PINMUX instance pointer.
- * @param[in] pad_index PAD index (0..HPSYS_PAD_NUM-1).
- * @param[in] pull Pull value from @ref LL_PINMUX_PULL.
- */
-static inline void ll_pinmux_config_pull(HPSYS_PINMUX_TypeDef *PINMUXx,
-                                         uint32_t pad_index, uint32_t pull)
-{
-    __IO uint32_t *pad_reg;
-
-    if (ll_pinmux_is_valid_pad_index(pad_index) == 0U)
-    {
-        return;
-    }
-
-    pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
-    MODIFY_REG(*pad_reg,
-               HPSYS_PINMUX_PAD_SA00_PE_Msk | HPSYS_PINMUX_PAD_SA00_PS_Msk,
-               pull);
-}
-
-/**
- * @brief Configure PAD drive strength.
- * @param[in] PINMUXx PINMUX instance pointer.
- * @param[in] pad_index PAD index (0..HPSYS_PAD_NUM-1).
- * @param[in] drive Drive value from @ref LL_PINMUX_DRIVE.
- */
-static inline void ll_pinmux_config_drive(HPSYS_PINMUX_TypeDef *PINMUXx,
-                                          uint32_t pad_index, uint32_t drive)
-{
-    __IO uint32_t *pad_reg;
-
-    if (ll_pinmux_is_valid_pad_index(pad_index) == 0U)
-    {
-        return;
-    }
-
-    pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
-    MODIFY_REG(*pad_reg,
-               HPSYS_PINMUX_PAD_SA00_DS0_Msk | HPSYS_PINMUX_PAD_SA00_DS1_Msk,
-               drive);
-}
-
-/**
- * @brief Configure PAD input type.
- * @param[in] PINMUXx PINMUX instance pointer.
- * @param[in] pad_index PAD index (0..HPSYS_PAD_NUM-1).
- * @param[in] input_type Input type from @ref LL_PINMUX_INPUT_TYPE.
- */
-static inline void ll_pinmux_set_input_type(HPSYS_PINMUX_TypeDef *PINMUXx,
-                                            uint32_t pad_index,
-                                            uint32_t input_type)
-{
-    __IO uint32_t *pad_reg;
-
-    if (ll_pinmux_is_valid_pad_index(pad_index) == 0U)
-    {
-        return;
-    }
-
-    pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
-    MODIFY_REG(*pad_reg, HPSYS_PINMUX_PAD_SA00_IS_Msk, input_type);
-}
-
-/**
- * @brief Configure PAD slew rate.
- * @param[in] PINMUXx PINMUX instance pointer.
- * @param[in] pad_index PAD index (0..HPSYS_PAD_NUM-1).
- * @param[in] slew Slew rate from @ref LL_PINMUX_SLEW.
- */
-static inline void ll_pinmux_set_slew_rate(HPSYS_PINMUX_TypeDef *PINMUXx,
-                                           uint32_t pad_index, uint32_t slew)
-{
-    __IO uint32_t *pad_reg;
-
-    if (ll_pinmux_is_valid_pad_index(pad_index) == 0U)
-    {
-        return;
-    }
-
-    pad_reg = ll_pinmux_get_pad_reg(PINMUXx, pad_index);
-    MODIFY_REG(*pad_reg, HPSYS_PINMUX_PAD_SA00_SR_Msk, slew);
 }
 
 #ifdef __cplusplus

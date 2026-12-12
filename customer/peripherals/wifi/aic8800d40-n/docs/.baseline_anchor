@@ -1,0 +1,7 @@
+# Copyright (C) 2025-2026 SiFli Technologies(Nanjing) Co., Ltd
+# SPDX-License-Identifier: Apache-2.0
+baseline_commit=653f90dd551f098d7dde4c0415ee4ec33a0f095e
+baseline_tag=
+baseline_repo=/home/admin/project/aic8800_rtos
+sync_date=20261124
+synced_files=同步#9: f676d87->653f90d(2 commit). 平台层按纯上游增量合并(g1ee8f3f->g653f90d): DLN 系列(DLN desc/SDIO ID/固件头/aic_dln_rf)、regdom API、复位三契约(chip_reset/bus_reset/bus_predeinit)、wifi_driver_op_allow 守卫、WPA_STATE_INACTIVE、WPS ModelName 统一、shut 7 FWLOG、pbuf_take/net_tx_buf 泄漏修复/RT_WLAN_PROT_LWIP_PBUF_FORCE、rtos get_task_status NULL 守卫、DBG_MOD_DEFAULT; 保留 SiFli 定制(电源脚/IO 扩展、mmcsd_get_stat 轮询寻卡、路由2 双设备桥接、SDIO 自定义 RX/TX pool、Kconfig 参数化); 同步 D80 fw_patch/table 头(此前落后基线)

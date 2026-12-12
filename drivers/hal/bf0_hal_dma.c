@@ -8,13 +8,13 @@
 #include "bf0_hal.h"
 
 /** @addtogroup BF0_HAL_Driver
-  * @{
-  */
+ * @{
+ */
 
 /** @defgroup DMA DMA
-  * @brief DMA HAL module driver
-  * @{
-  */
+ * @brief DMA HAL module driver
+ * @{
+ */
 
 #if defined(HAL_DMA_MODULE_ENABLED)||defined(_SIFLI_DOXYGEN_)
 
@@ -38,29 +38,29 @@ static DMA_ChannelAllocTypeDef dma2_ch_pool[DMA2_CHANNEL_NUM];
 
 /* Private function prototypes -----------------------------------------------*/
 /** @defgroup DMA_Private_Functions DMA Private Functions
-  * @{
-  */
+ * @{
+ */
 static void DMA_SetConfig(DMA_HandleTypeDef *hdma, uint32_t SrcAddress, uint32_t DstAddress, uint32_t Counts);
 
 #ifdef DMA_SUPPORT_GPDMA
     /**
-    * @brief  Get burst size by fifo size and data width
-    *
-    * @param  fifo_size fifo size in log2, e.g. 6 for 64bytes, 4 for 16bytes
-    * @param  data_width data width value set in register MSIZE/PSIZE, i.e. 0 for 1byte, 1 for 2 bytes
+     * @brief  Get burst size by fifo size and data width
+     *
+     * @param  fifo_size fifo size in log2, e.g. 6 for 64bytes, 4 for 16bytes
+     * @param  data_width data width value set in register MSIZE/PSIZE, i.e. 0 for 1byte, 1 for 2 bytes
 
-    * @retval burst size for SBURST/DBURST register (without left shifing by DBURST_Pos)
-    */
+     * @retval burst size for SBURST/DBURST register (without left shifing by DBURST_Pos)
+     */
     static uint16_t DMA_GetBurstSize(uint16_t fifo_size, uint16_t data_width);
 
     /**
-    * @brief  Set SBURST/DBURST/SFIX/DFIX register in CCR register
-    *
-    * @param  Init DMA init parameters
-    * @param  CCR pointer to CCR register
+     * @brief  Set SBURST/DBURST/SFIX/DFIX register in CCR register
+     *
+     * @param  Init DMA init parameters
+     * @param  CCR pointer to CCR register
 
-    * @return void
-    */
+     * @return void
+     */
     static void DMA_SetBurstSizeAndFix(DMA_InitTypeDef *Init, uint32_t *CCR);
 #endif /* DMA_SUPPORT_GPDMA */
 
@@ -100,6 +100,36 @@ static uint32_t DMA_GetSrcBytes(DMA_HandleTypeDef *hdma, uint32_t Counts)
 }
 #endif
 
+/**
+ * @brief  Get the priority level to be written into the PL field of CCR, which is
+ *         also used by the Control word of a link-list node (CCR compatible).
+ *         m2m always uses low priority to avoid affecting peripheral transmission.
+ *         Peripheral levels are shifted up by one so that every peripheral transmission
+ *         is strictly higher than the LOW used by m2m, while the relative order between
+ *         peripherals is kept, e.g. after the shift a peripheral originally asking for
+ *         MEDIUM still outranks one asking for LOW. The shift saturates at VERY_HIGH.
+ * @param  Init DMA init parameters
+ * @retval priority level to use
+ */
+static uint32_t DMA_AdjustPriority(const DMA_InitTypeDef *Init)
+{
+    if (DMA_MEMORY_TO_MEMORY == Init->Direction)
+    {
+        return DMA_PRIORITY_LOW;
+    }
+    else if (DMA_PRIORITY_LOW == Init->Priority)
+    {
+        return DMA_PRIORITY_MEDIUM;
+    }
+    else if (DMA_PRIORITY_MEDIUM == Init->Priority)
+    {
+        return DMA_PRIORITY_HIGH;
+    }
+    else
+    {
+        return DMA_PRIORITY_VERY_HIGH;
+    }
+}
 
 static void DMA_Init(DMA_HandleTypeDef *hdma)
 {
@@ -109,6 +139,7 @@ static void DMA_Init(DMA_HandleTypeDef *hdma)
     uint8_t periph_width;
 #endif /* DMA_SUPPORT_DYN_CHANNEL_ALLOC */
     uint32_t mask;
+    uint32_t priority;
 
     /* Change DMA peripheral state */
     hdma->State = HAL_DMA_STATE_BUSY;
@@ -133,10 +164,11 @@ static void DMA_Init(DMA_HandleTypeDef *hdma)
                         DMA_CCR_DIR   | DMA_CCR_MEM2MEM));
 
     /* Prepare the DMA Channel configuration */
+    priority = DMA_AdjustPriority(&hdma->Init);
     tmp |=  hdma->Init.Direction        |
             hdma->Init.PeriphInc           | hdma->Init.MemInc           |
             hdma->Init.PeriphDataAlignment | hdma->Init.MemDataAlignment |
-            hdma->Init.Mode                | hdma->Init.Priority;
+            hdma->Init.Mode                | priority;
 
 #ifdef DMA_SUPPORT_GPDMA
 //TODO:
@@ -355,10 +387,15 @@ static HAL_StatusTypeDef DMA_AllocChannel(DMA_HandleTypeDef *hdma, bool init)
             if (!pool[i].is_busy)
             {
                 pool[i].is_busy = true;
+                init = init && (pool[i].handle != hdma);
+                pool[i].handle = hdma;
                 irq_type += i;
                 hdma->Instance = base + i;
                 /* update channelIndex to make it consistent with instance */
                 hdma->ChannelIndex = (i << 2);
+#ifdef DMA_SUPPORT_GPDMA
+                hdma->OrgChannelIndex = i;
+#endif /* DMA_SUPPORT_GPDMA */
                 r = HAL_OK;
                 break;
             }
@@ -368,6 +405,8 @@ static HAL_StatusTypeDef DMA_AllocChannel(DMA_HandleTypeDef *hdma, bool init)
     {
         i = old_index;
         pool[i].is_busy = true;
+        init = init && (pool[i].handle != hdma);
+        pool[i].handle = hdma;
         irq_type += i;
         r = HAL_OK;
     }
@@ -375,12 +414,11 @@ static HAL_StatusTypeDef DMA_AllocChannel(DMA_HandleTypeDef *hdma, bool init)
 
     if (HAL_OK == r)
     {
-        if (init && (pool[i].handle != hdma))
+        if (init)
         {
             /* owner changes, update config and register */
             DMA_Init(hdma);
         }
-        pool[i].handle = hdma;
         NVIC_SetPriority(irq_type, hdma->Init.IrqPrio);
         HAL_NVIC_EnableIRQ(irq_type);
     }
@@ -524,7 +562,7 @@ static uint32_t DMA_CalcTransCounts(DMA_HandleTypeDef *hdma, uint32_t SrcAddress
     {
         trans_bytes = trans_counts << hdma->SrcWidth;
         HAL_ASSERT(trans_bytes < DMA_1M_LEN);
-        if (IS_DMA_ACCROSS_1M_BOUNDARY(SrcAddress, trans_bytes))
+        if (IS_DMA_ACROSS_1M_BOUNDARY(SrcAddress, trans_bytes))
         {
             HAL_ASSERT(DMA_CIRCULAR != hdma->Init.Mode);
             trans_counts = (trans_bytes - ((SrcAddress + trans_bytes) & DMA_1M_BOUNDARY_MASK)) >> hdma->SrcWidth;
@@ -535,7 +573,7 @@ static uint32_t DMA_CalcTransCounts(DMA_HandleTypeDef *hdma, uint32_t SrcAddress
     {
         trans_bytes = trans_counts << hdma->DstWidth;
         HAL_ASSERT(trans_bytes < DMA_1M_LEN);
-        if (IS_DMA_ACCROSS_1M_BOUNDARY(DstAddress, trans_bytes))
+        if (IS_DMA_ACROSS_1M_BOUNDARY(DstAddress, trans_bytes))
         {
             HAL_ASSERT(DMA_CIRCULAR != hdma->Init.Mode);
             trans_counts = (trans_bytes - ((DstAddress + trans_bytes) & DMA_1M_BOUNDARY_MASK)) >> hdma->DstWidth;
@@ -599,14 +637,14 @@ static void DMA_Start(DMA_HandleTypeDef *hdma, bool InterruptMode)
 
 
 /**
-  * @} DMA_Private_Functions
-  */
+ * @} DMA_Private_Functions
+ */
 
 /* Exported functions ---------------------------------------------------------*/
 
 /** @defgroup DMA_Exported_Functions DMA Exported Functions
-  * @{
-  */
+ * @{
+ */
 
 /** @defgroup DMA_Exported_Functions_Group1 Initialization and de-initialization functions
  *  @brief   Initialization and de-initialization functions
@@ -628,12 +666,12 @@ static void DMA_Start(DMA_HandleTypeDef *hdma, bool InterruptMode)
   */
 
 /**
-  * @brief  Initialize the DMA according to the specified
-  *         parameters in the DMA_InitTypeDef and initialize the associated handle.
-  * @param  hdma Pointer to a DMA_HandleTypeDef structure that contains
-  *               the configuration information for the specified DMA Channel.
-  * @retval HAL status
-  */
+ * @brief  Initialize the DMA according to the specified
+ *         parameters in the DMA_InitTypeDef and initialize the associated handle.
+ * @param  hdma Pointer to a DMA_HandleTypeDef structure that contains
+ *               the configuration information for the specified DMA Channel.
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_Init(DMA_HandleTypeDef *hdma)
 {
 #ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
@@ -753,11 +791,11 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_Init(DMA_HandleTypeDef *hdma)
 }
 
 /**
-  * @brief  DeInitialize the DMA peripheral.
-  * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
-  *               the configuration information for the specified DMA Channel.
-  * @retval HAL status
-  */
+ * @brief  DeInitialize the DMA peripheral.
+ * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
+ *               the configuration information for the specified DMA Channel.
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_DeInit(DMA_HandleTypeDef *hdma)
 {
     uint32_t mask;
@@ -809,10 +847,12 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_DeInit(DMA_HandleTypeDef *hdma)
         //TODO: error
     }
 
+    mask = HAL_DisableInterrupt();
 #ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
     /* Do not DeInit a channel that is not owned by this handle */
     if (!DMA_IsChannelOwner(hdma))
     {
+        HAL_EnableInterrupt(mask);
         /* Not return HAL_ERROR as some module calls HAL_DMA_DeInit when it's not the owner */
         return HAL_OK;
     }
@@ -827,7 +867,6 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_DeInit(DMA_HandleTypeDef *hdma)
     /* Clear all flags */
     hdma->DmaBaseAddress->IFCR = (DMA_ISR_GIF1 << (hdma->ChannelIndex & 0x1cU));
 
-    mask = HAL_DisableInterrupt();
     /* Reset DMA channel selection register */
     if ((hdma->ChannelIndex >> 2) <= 3)
     {
@@ -840,11 +879,12 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_DeInit(DMA_HandleTypeDef *hdma)
         index = (index - 4) & 3;
         hdma->DmaBaseAddress->CSELR2 &= ~(DMA_CSELR_C1S << (index * DMAC_CSELR1_C2S_Pos));
     }
-    HAL_EnableInterrupt(mask);
 
 #ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
     DMA_FreeChannel(hdma);
 #endif /* DMA_SUPPORT_DYN_CHANNEL_ALLOC */
+
+    HAL_EnableInterrupt(mask);
 
     /* Clean callbacks */
     hdma->XferCpltCallback = NULL;
@@ -865,8 +905,8 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_DeInit(DMA_HandleTypeDef *hdma)
 }
 
 /**
-  * @} DMA_Exported_Functions_Group1
-  */
+ * @} DMA_Exported_Functions_Group1
+ */
 
 /** @defgroup DMA_Exported_Functions_Group2 Input and Output operation functions
  *  @brief   Input and Output operation functions
@@ -888,14 +928,14 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_DeInit(DMA_HandleTypeDef *hdma)
   */
 
 /**
-  * @brief  Start the DMA Transfer.
-  * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
-  *               the configuration information for the specified DMA Channel.
-  * @param  SrcAddress The source memory Buffer address
-  * @param  DstAddress The destination memory Buffer address
-  * @param  Counts The counts of data transfer action
-  * @retval HAL status
-  */
+ * @brief  Start the DMA Transfer.
+ * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
+ *               the configuration information for the specified DMA Channel.
+ * @param  SrcAddress The source memory Buffer address
+ * @param  DstAddress The destination memory Buffer address
+ * @param  Counts The counts of data transfer action
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_Start(DMA_HandleTypeDef *hdma, uint32_t SrcAddress, uint32_t DstAddress, uint32_t Counts)
 {
     HAL_StatusTypeDef status = HAL_OK;
@@ -972,14 +1012,14 @@ __EXIT:
 }
 
 /**
-  * @brief  Start the DMA Transfer with interrupt enabled.
-  * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
-  *               the configuration information for the specified DMA Channel.
-  * @param  SrcAddress The source memory Buffer address
-  * @param  DstAddress The destination memory Buffer address
-  * @param  Counts The counts of data transfer action
-  * @retval HAL status
-  */
+ * @brief  Start the DMA Transfer with interrupt enabled.
+ * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
+ *               the configuration information for the specified DMA Channel.
+ * @param  SrcAddress The source memory Buffer address
+ * @param  DstAddress The destination memory Buffer address
+ * @param  Counts The counts of data transfer action
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_Start_IT(DMA_HandleTypeDef *hdma, uint32_t SrcAddress, uint32_t DstAddress, uint32_t Counts)
 {
     HAL_StatusTypeDef status = HAL_OK;
@@ -1070,6 +1110,7 @@ HAL_StatusTypeDef HAL_DMA_PrepareMultiple(DMA_HandleTypeDef *hdma, DMA_XferDescT
     uint32_t ssize;
     uint32_t dsize;
     DMA_ListNodeTypeDef *node;
+    uint32_t priority;
 
     if (Len > 0)
     {
@@ -1098,9 +1139,11 @@ HAL_StatusTypeDef HAL_DMA_PrepareMultiple(DMA_HandleTypeDef *hdma, DMA_XferDescT
             ssize = (XferDescList->Init.PeriphDataAlignment >> DMAC_CCR1_PSIZE_Pos) << DMAC_CCR1_MSIZE_Pos;
             dsize = (XferDescList->Init.MemDataAlignment >> DMAC_CCR1_MSIZE_Pos) << DMAC_CCR1_PSIZE_Pos;
         }
+        HAL_ASSERT(IS_DMA_PRIORITY(XferDescList->Init.Priority));
+        priority = DMA_AdjustPriority(&XferDescList->Init);
         node->Control = XferDescList->Init.Direction
                         | sinc | dinc  | ssize | dsize
-                        | XferDescList->Init.Mode | XferDescList->Init.Priority
+                        | XferDescList->Init.Mode | priority
                         | MAKE_REG_VAL(XferDescList->Delay, GPDMA_LL_CONTROL_DELAY_Msk, GPDMA_LL_CONTROL_DELAY_Pos)
                         | GPDMA_LL_CONTROL_NEXT;
         if (XferDescList->EndTrigger)
@@ -1235,6 +1278,9 @@ __EXIT:
 __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_Abort(DMA_HandleTypeDef *hdma)
 {
     HAL_StatusTypeDef status = HAL_OK;
+#ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
+    uint32_t mask;
+#endif /* DMA_SUPPORT_DYN_CHANNEL_ALLOC */
 
     /* Check the DMA peripheral handle */
     if (NULL == hdma)
@@ -1243,9 +1289,11 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_Abort(DMA_HandleTypeDef *hdma)
     }
 
 #ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
+    mask = HAL_DisableInterrupt();
     /* Do not DeInit a channel that is not owned by this handle */
     if (!DMA_IsChannelOwner(hdma))
     {
+        HAL_EnableInterrupt(mask);
         return HAL_ERROR;
     }
 #endif /* DMA_SUPPORT_DYN_CHANNEL_ALLOC */
@@ -1262,6 +1310,7 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_Abort(DMA_HandleTypeDef *hdma)
 
 #ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
     DMA_FreeChannel(hdma);
+    HAL_EnableInterrupt(mask);
 #endif /* DMA_SUPPORT_DYN_CHANNEL_ALLOC */
 
     /* Change the DMA state */
@@ -1274,14 +1323,17 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_Abort(DMA_HandleTypeDef *hdma)
 }
 
 /**
-  * @brief  Aborts the DMA Transfer in Interrupt mode.
-  * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
-  *                 the configuration information for the specified DMA Channel.
-  * @retval HAL status
-  */
+ * @brief  Aborts the DMA Transfer in Interrupt mode.
+ * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
+ *                 the configuration information for the specified DMA Channel.
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_Abort_IT(DMA_HandleTypeDef *hdma)
 {
     HAL_StatusTypeDef status = HAL_OK;
+#ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
+    uint32_t mask;
+#endif /* DMA_SUPPORT_DYN_CHANNEL_ALLOC */
 
     if (HAL_DMA_STATE_BUSY != hdma->State)
     {
@@ -1293,9 +1345,11 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_Abort_IT(DMA_HandleTypeDef *hdma)
     else
     {
 #ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
+        mask = HAL_DisableInterrupt();
         /* Do not DeInit a channel that is not owned by this handle */
         if (!DMA_IsChannelOwner(hdma))
         {
+            HAL_EnableInterrupt(mask);
             return HAL_ERROR;
         }
 #endif /* DMA_SUPPORT_DYN_CHANNEL_ALLOC */
@@ -1314,6 +1368,7 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_Abort_IT(DMA_HandleTypeDef *hdma)
 
 #ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
         DMA_FreeChannel(hdma);
+        HAL_EnableInterrupt(mask);
 #endif /* DMA_SUPPORT_DYN_CHANNEL_ALLOC */
 
         /* Change the DMA state */
@@ -1332,13 +1387,13 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_Abort_IT(DMA_HandleTypeDef *hdma)
 }
 
 /**
-  * @brief  Polling for transfer complete.
-  * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
-  *                  the configuration information for the specified DMA Channel.
-  * @param  CompleteLevel Specifies the DMA level complete.
-  * @param  Timeout       Timeout duration.
-  * @retval HAL status
-  */
+ * @brief  Polling for transfer complete.
+ * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
+ *                  the configuration information for the specified DMA Channel.
+ * @param  CompleteLevel Specifies the DMA level complete.
+ * @param  Timeout       Timeout duration.
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_PollForTransfer(DMA_HandleTypeDef *hdma, HAL_DMA_LevelCompleteTypeDef CompleteLevel, uint32_t Timeout)
 {
     uint32_t temp;
@@ -1403,6 +1458,11 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_PollForTransfer(DMA_HandleTypeDef *hdma
         {
             if (((HAL_GetTick() - tickstart) > Timeout) || (Timeout == 0U))
             {
+                /* Stop the channel and clear pending flags before releasing it
+                 * back to the pool so it cannot keep running after timeout. */
+                __HAL_DMA_DISABLE(hdma);
+                hdma->DmaBaseAddress->IFCR = (DMA_ISR_GIF1 << (hdma->ChannelIndex & 0x1cU));
+
                 /* Update error code */
                 hdma->ErrorCode = HAL_DMA_ERROR_TIMEOUT;
 
@@ -1426,6 +1486,14 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_PollForTransfer(DMA_HandleTypeDef *hdma
     {
         /* Clear the transfer complete flag */
         hdma->DmaBaseAddress->IFCR = (DMA_FLAG_TC1 << (hdma->ChannelIndex & 0x1cU));
+
+#ifdef DMA_LINK_LIST_SUPPORT
+        if (hdma->IsGPDMA)
+        {
+            /* Clear linklist complete flag as it's set also when normal dma completes*/
+            ((GPDMA_TypeDef *)(hdma->DmaBaseAddress))->LIFCR = (GPDMA_LISR_LCIF1 << hdma->OrgChannelIndex);
+        }
+#endif /* DMA_LINK_LIST_SUPPORT */
 
 #ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
         if (0 == hdma->LeftCounts)
@@ -1532,17 +1600,23 @@ HAL_StatusTypeDef HAL_DMA_PollForMultipleTransfer(DMA_HandleTypeDef *hdma, uint3
 #endif /* DMA_LINK_LIST_SUPPORT */
 
 /**
-  * @brief  Handle DMA interrupt request.
-  * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
-  *               the configuration information for the specified DMA Channel.
-  * @retval None
-  */
+ * @brief  Handle DMA interrupt request.
+ * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
+ *               the configuration information for the specified DMA Channel.
+ * @retval None
+ */
 __HAL_ROM_USED void HAL_DMA_IRQHandler(DMA_HandleTypeDef *hdma)
 {
     uint32_t flag_it = hdma->DmaBaseAddress->ISR;
     uint32_t source_it = hdma->Instance->CCR;
 #ifdef DMA_LINK_LIST_SUPPORT
-    uint32_t lisr_flag = ((GPDMA_TypeDef *)(hdma->DmaBaseAddress))->LISR;
+    uint32_t lisr_flag = 0;
+
+    /* LISR is implemented on GPDMA channel only */
+    if (hdma->IsGPDMA)
+    {
+        lisr_flag = ((GPDMA_TypeDef *)(hdma->DmaBaseAddress))->LISR;
+    }
 #endif /* DMA_LINK_LIST_SUPPORT */
 
     /* Half Transfer Complete Interrupt management ******************************/
@@ -1573,8 +1647,11 @@ __HAL_ROM_USED void HAL_DMA_IRQHandler(DMA_HandleTypeDef *hdma)
         /* Clear the transfer complete flag */
         hdma->DmaBaseAddress->IFCR = (DMA_ISR_TCIF1 << (hdma->ChannelIndex & 0x1cU));
 #ifdef DMA_LINK_LIST_SUPPORT
-        /* Clear linklist complete flag as it's set also when normal dma completes*/
-        ((GPDMA_TypeDef *)(hdma->DmaBaseAddress))->LIFCR = (GPDMA_LISR_LCIF1 << hdma->OrgChannelIndex);
+        if (hdma->IsGPDMA)
+        {
+            /* Clear linklist complete flag as it's set also when normal dma completes*/
+            ((GPDMA_TypeDef *)(hdma->DmaBaseAddress))->LIFCR = (GPDMA_LISR_LCIF1 << hdma->OrgChannelIndex);
+        }
 #endif /* DMA_LINK_LIST_SUPPORT */
 
         if ((hdma->Instance->CCR & DMA_CCR_CIRC) == 0U)
@@ -1681,15 +1758,15 @@ __HAL_ROM_USED void HAL_DMA_IRQHandler(DMA_HandleTypeDef *hdma)
 }
 
 /**
-  * @brief  Register callbacks
-  * @param  hdma                 pointer to a DMA_HandleTypeDef structure that contains
-  *                               the configuration information for the specified DMA Channel.
-  * @param  CallbackID           User Callback identifer
-  *                               a HAL_DMA_CallbackIDTypeDef ENUM as parameter.
-  * @param  pCallback            pointer to private callbacsk function which has pointer to
-  *                               a DMA_HandleTypeDef structure as parameter.
-  * @retval HAL status
-  */
+ * @brief  Register callbacks
+ * @param  hdma                 pointer to a DMA_HandleTypeDef structure that contains
+ *                               the configuration information for the specified DMA Channel.
+ * @param  CallbackID           User Callback identifer
+ *                               a HAL_DMA_CallbackIDTypeDef ENUM as parameter.
+ * @param  pCallback            pointer to private callbacsk function which has pointer to
+ *                               a DMA_HandleTypeDef structure as parameter.
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_RegisterCallback(DMA_HandleTypeDef *hdma, HAL_DMA_CallbackIDTypeDef CallbackID, void (* pCallback)(DMA_HandleTypeDef *_hdma))
 {
     HAL_StatusTypeDef status = HAL_OK;
@@ -1734,13 +1811,13 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_RegisterCallback(DMA_HandleTypeDef *hdm
 }
 
 /**
-  * @brief  UnRegister callbacks
-  * @param  hdma                 pointer to a DMA_HandleTypeDef structure that contains
-  *                               the configuration information for the specified DMA Channel.
-  * @param  CallbackID           User Callback identifer
-  *                               a HAL_DMA_CallbackIDTypeDef ENUM as parameter.
-  * @retval HAL status
-  */
+ * @brief  UnRegister callbacks
+ * @param  hdma                 pointer to a DMA_HandleTypeDef structure that contains
+ *                               the configuration information for the specified DMA Channel.
+ * @param  CallbackID           User Callback identifer
+ *                               a HAL_DMA_CallbackIDTypeDef ENUM as parameter.
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_UnRegisterCallback(DMA_HandleTypeDef *hdma, HAL_DMA_CallbackIDTypeDef CallbackID)
 {
     HAL_StatusTypeDef status = HAL_OK;
@@ -1792,8 +1869,8 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_UnRegisterCallback(DMA_HandleTypeDef *h
 }
 
 /**
-  * @} DMA_Exported_Functions_Group2
-  */
+ * @} DMA_Exported_Functions_Group2
+ */
 
 
 
@@ -1814,11 +1891,11 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_UnRegisterCallback(DMA_HandleTypeDef *h
   */
 
 /**
-  * @brief  Return the DMA hande state.
-  * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
-  *               the configuration information for the specified DMA Channel.
-  * @retval HAL state
-  */
+ * @brief  Return the DMA hande state.
+ * @param  hdma pointer to a DMA_HandleTypeDef structure that contains
+ *               the configuration information for the specified DMA Channel.
+ * @retval HAL state
+ */
 __HAL_ROM_USED HAL_DMA_StateTypeDef HAL_DMA_GetState(DMA_HandleTypeDef *hdma)
 {
     /* Return DMA handle state */
@@ -1826,59 +1903,59 @@ __HAL_ROM_USED HAL_DMA_StateTypeDef HAL_DMA_GetState(DMA_HandleTypeDef *hdma)
 }
 
 /**
-  * @brief  Return the DMA error code.
-  * @param  hdma : pointer to a DMA_HandleTypeDef structure that contains
-  *              the configuration information for the specified DMA Channel.
-  * @retval DMA Error Code
-  */
+ * @brief  Return the DMA error code.
+ * @param  hdma : pointer to a DMA_HandleTypeDef structure that contains
+ *              the configuration information for the specified DMA Channel.
+ * @retval DMA Error Code
+ */
 __HAL_ROM_USED uint32_t HAL_DMA_GetError(DMA_HandleTypeDef *hdma)
 {
     return hdma->ErrorCode;
 }
 #ifdef DMA_SUPPORT_DYN_CHANNEL_ALLOC
 /**
-  * @brief  Allocates a DMA channel dynamically
-  * @param  hdma Pointer to a DMA_HandleTypeDef structure that contains
-  *               the configuration information for the specified DMA Channel.
-  * @retval HAL status
-  */
+ * @brief  Allocates a DMA channel dynamically
+ * @param  hdma Pointer to a DMA_HandleTypeDef structure that contains
+ *               the configuration information for the specified DMA Channel.
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_AllocChannel(DMA_HandleTypeDef *hdma)
 {
     return DMA_AllocChannel(hdma, false);
 }
 
 /**
-  * @brief  Frees a previously allocated DMA channel
-  * @param  hdma Pointer to a DMA_HandleTypeDef structure that contains
-  *               the configuration information for the specified DMA Channel.
-  * @retval HAL status
-  */
+ * @brief  Frees a previously allocated DMA channel
+ * @param  hdma Pointer to a DMA_HandleTypeDef structure that contains
+ *               the configuration information for the specified DMA Channel.
+ * @retval HAL status
+ */
 __HAL_ROM_USED HAL_StatusTypeDef HAL_DMA_FreeChannel(DMA_HandleTypeDef *hdma)
 {
     return DMA_FreeChannel(hdma);
 }
 #endif /* DMA_SUPPORT_DYN_CHANNEL_ALLOC */
 /**
-  * @} DMA_Exported_Functions_Group3
-  */
+ * @} DMA_Exported_Functions_Group3
+ */
 
 /**
-  * @} DMA_Exported_Functions
-  */
+ * @} DMA_Exported_Functions
+ */
 
 /** @addtogroup DMA_Private_Functions
-  * @{
-  */
+ * @{
+ */
 
 /**
-  * @brief  Remap memory address for DMA
-            In A0, When HCPU used DMA2(Implemented in LCPU), DMA2 is using LCPU RAM space, Need to map HCPU RAM address to LCPU RAM address.
-  * @param  hdma       pointer to a DMA_HandleTypeDef structure that contains
-  *                     the configuration information for the specified DMA Channel.
-  * @param  SrcAddress The source memory Buffer address
-  * @param  DstAddress The destination memory Buffer address
-  * @retval None
-  */
+ * @brief  Remap memory address for DMA
+           In A0, When HCPU used DMA2(Implemented in LCPU), DMA2 is using LCPU RAM space, Need to map HCPU RAM address to LCPU RAM address.
+ * @param  hdma       pointer to a DMA_HandleTypeDef structure that contains
+ *                     the configuration information for the specified DMA Channel.
+ * @param  SrcAddress The source memory Buffer address
+ * @param  DstAddress The destination memory Buffer address
+ * @retval None
+ */
 void DMA_Remap(DMA_HandleTypeDef *hdma, uint32_t *SrcAddress, uint32_t *DstAddress)
 {
 #if defined(SF32LB58X)
@@ -1913,14 +1990,14 @@ void DMA_Remap(DMA_HandleTypeDef *hdma, uint32_t *SrcAddress, uint32_t *DstAddre
 
 
 /**
-  * @brief  Sets the DMA Transfer parameter.
-  * @param  hdma       pointer to a DMA_HandleTypeDef structure that contains
-  *                     the configuration information for the specified DMA Channel.
-  * @param  SrcAddress The source memory Buffer address
-  * @param  DstAddress The destination memory Buffer address
-  * @param  Counts The counts of data transfer action
-  * @retval HAL status
-  */
+ * @brief  Sets the DMA Transfer parameter.
+ * @param  hdma       pointer to a DMA_HandleTypeDef structure that contains
+ *                     the configuration information for the specified DMA Channel.
+ * @param  SrcAddress The source memory Buffer address
+ * @param  DstAddress The destination memory Buffer address
+ * @param  Counts The counts of data transfer action
+ * @retval HAL status
+ */
 static void DMA_SetConfig(DMA_HandleTypeDef *hdma, uint32_t SrcAddress, uint32_t DstAddress, uint32_t Counts)
 {
 #ifndef DMA_SUPPORT_DYN_CHANNEL_ALLOC
@@ -2036,15 +2113,15 @@ static void DMA_SetConfig(DMA_HandleTypeDef *hdma, uint32_t SrcAddress, uint32_t
         switch (hdma->Init.Direction)
         {
         case DMA_MEMORY_TO_PERIPH:
-            if (IS_DMA_ACCROSS_1M_BOUNDARY(SrcAddress, (Counts << src_width)))
+            if (IS_DMA_ACROSS_1M_BOUNDARY(SrcAddress, (Counts << src_width)))
                 accross_1M = 1;
             break;
         case DMA_PERIPH_TO_MEMORY:
-            if (IS_DMA_ACCROSS_1M_BOUNDARY(DstAddress, (Counts << dst_width)))
+            if (IS_DMA_ACROSS_1M_BOUNDARY(DstAddress, (Counts << dst_width)))
                 accross_1M = 1;
             break;
         case DMA_MEMORY_TO_MEMORY:
-            if (IS_DMA_ACCROSS_1M_BOUNDARY(SrcAddress, (Counts << src_width)) || IS_DMA_ACCROSS_1M_BOUNDARY(DstAddress, (Counts << dst_width)))
+            if (IS_DMA_ACROSS_1M_BOUNDARY(SrcAddress, (Counts << src_width)) || IS_DMA_ACROSS_1M_BOUNDARY(DstAddress, (Counts << dst_width)))
                 accross_1M = 1;
             break;
         default:
@@ -2190,10 +2267,10 @@ static volatile uint32_t *DMA_ConfigMutiple(DMA_HandleTypeDef *hdma, DMA_LinkLis
 
 
 /**
-  * @brief  Sets the DMA request source
-  * @param  dma_chl     DMA request channel
-  * @param  request     request number
-  */
+ * @brief  Sets the DMA request source
+ * @param  dma_chl     DMA request channel
+ * @param  request     request number
+ */
 __HAL_ROM_USED void HAL_DMA_Select_Source(DMA_Channel_TypeDef *dma_chl, uint8_t request)
 {
     DMAC_TypeDef *t = NULL;
@@ -2346,14 +2423,14 @@ void HAL_DMAC3_CH8_IRQHandler(void)
 #endif /* DMA_SUPPORT_DYN_CHANNEL_ALLOC */
 
 /**
-  * @} DMA_Private_Functions
-  */
+ * @} DMA_Private_Functions
+ */
 
 #endif /* HAL_DMA_MODULE_ENABLED */
 /**
-  * @} DMA
-  */
+ * @} DMA
+ */
 
 /**
-  * @} BF0_HAL_Driver
-  */
+ * @} BF0_HAL_Driver
+ */

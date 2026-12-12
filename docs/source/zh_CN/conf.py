@@ -68,7 +68,7 @@ numfig = False
 # html_theme = 'sphinx_rtd_theme'
 # html_theme = 'sphinx_book_theme'
 html_theme = 'shibuya'
-html_static_path = ['../_static']
+html_static_path = ['../_static', 'static']
 
 html_context = {
     "versions": [
@@ -118,6 +118,23 @@ html_js_files = [
     'js/lightbox.js',
 ]
 
+html_js_files.append((
+    "https://knowledge.sifli.com/weknora-widget.js",
+    {
+        "defer": "defer",
+        "data-channel": "f7b67891-ade5-4788-93d2-47768cea06f6",
+        "data-token": "em_O-0xDo4XuuwhKNPo2BQjvft6DeScadZXtJLKcv2Ro0Y",
+        "data-position": "bottom-right",
+        "data-title": "SiFli SDK AI 助手",
+        "data-primary-color": "#2563eb",
+    },
+))
+
+html_js_files.append((
+    "js/weknora-context.js",
+    {"defer": "defer"},
+))
+
 # -- Options for Breathe ----------------------------------------------------
 
 breathe_projects = {"coresdk": os.path.join(os.path.dirname(__file__), r"../../doxygen/xml")}
@@ -150,45 +167,46 @@ myst_fence_as_directive = ["mermaid"]
 # `only`和`toctree`指示符不能嵌套使用，当把toctree嵌在only里时，虽然页面上的目录树可以正常显示，但侧边导航栏的显示不正确，而且即使没有被toctree引用的文件也会被转成html
 if "SF32LB55X" in tags:
     # HAL
-    exclude_patterns = ["**/audcodec.md", "**/audprc.md", "**/atim.md", "**/facc.md", "**/fft.md", "**/hash.md", "**/mpi.md"]
+    exclude_patterns = ["**/audcodec.md", "**/audprc.md", "**/atim.md", "**/facc.md", "**/fft.md", "**/hash.md", "**/mpi.md",
+                        "**/ptm.md"]
     # Drivers
-    exclude_patterns = ["**/spi_flash_52x.md"]
+    exclude_patterns += ["**/spi_flash_52x.md"]
     # App note
     exclude_patterns += ["**/quick_start_52x_56x.md"]
     # Middlware
     exclude_patterns += ["**/bt_service.md"]
     # Example 
-    exclude_patterns += ["**/hash/**", "example/bt/**"]
+    exclude_patterns += ["**/hash/**", "example/bt/**", "example/hal/ptm/**"]
     # app_development
     exclude_patterns += ["**/startup_flow_sf32lb52x.md"]
 
 
 if "SF32LB58X" in tags:
     # HAL
-    exclude_patterns = ["**/hash.md", "**/psram.md", "**/qspi.md"]
+    exclude_patterns = ["**/hash.md", "**/psram.md", "**/qspi.md", "**/ptm.md"]
     # Drivers
-    exclude_patterns = ["**/spi_flash_52x.md"]
+    exclude_patterns += ["**/spi_flash_52x.md"]
     # App note
     exclude_patterns += ["**/quick_start_55x.md", "**/memory_usage.md", "**/dualcore.md"]
     # Middlware
     exclude_patterns += []
     # Example 
-    exclude_patterns += ["**/hash/**"]
+    exclude_patterns += ["**/hash/**", "example/hal/ptm/**"]
     # app_development
     exclude_patterns += ["**/startup_flow_sf32lb52x.md"]
 
 
 if "SF32LB56X" in tags:
     # HAL
-    exclude_patterns = ["**/dsi.md", "**/psram.md", "**/qspi.md"]
+    exclude_patterns = ["**/dsi.md", "**/psram.md", "**/qspi.md", "**/ptm.md"]
     # Drivers
-    exclude_patterns = ["**/spi_flash_52x.md"]
+    exclude_patterns += ["**/spi_flash_52x.md"]
     # App note
     exclude_patterns += ["**/quick_start_55x.md", "**/memory_usage.md", "**/dualcore.md"]
     # Middlware
     exclude_patterns += []
     # Example 
-    exclude_patterns += []    
+    exclude_patterns += ["example/hal/ptm/**"]
     # app_development
     exclude_patterns += ["**/startup_flow_sf32lb52x.md"]
 
@@ -197,7 +215,7 @@ if "SF32LB57X" in tags:
     # HAL
     exclude_patterns = ["**/busmon.md", "**/dsi.md", "**/facc.md", "**/fft.md", "**/nnacc.md", "**/psram.md", "**/qspi.md"]
     # Drivers
-    exclude_patterns = ["**/spi_flash.md"]
+    exclude_patterns += ["**/spi_flash.md"]
     # App note
     exclude_patterns += ["**/quick_start_55x.md", "**/memory_usage.md", "**/dualcore.md"]
     # Middlware
@@ -208,16 +226,16 @@ if "SF32LB57X" in tags:
 
 if "SF32LB52X" in tags:
     # HAL
-    exclude_patterns = ["**/busmon.md", "**/dsi.md", "**/facc.md", "**/fft.md", "**/nnacc.md", "**/psram.md", "**/qspi.md"]
+    exclude_patterns = ["**/busmon.md", "**/dsi.md", "**/facc.md", "**/fft.md", "**/nnacc.md", "**/psram.md", "**/qspi.md", "**/ptm.md"]
     # Drivers
-    exclude_patterns = ["**/spi_flash.md"]
+    exclude_patterns += ["**/spi_flash.md"]
     # App note
     exclude_patterns += ["**/quick_start_55x.md", "**/memory_usage.md", "**/dualcore.md"]
     # Middlware
     exclude_patterns += []
     # Example 
-    exclude_patterns += ["example/multicore/**"]
+    exclude_patterns += ["example/multicore/**", "example/hal/ptm/**"]
 
 
 exclude_patterns += ["example/52x_mode_test/*", "example/gpadc/*", "example/micropython/*",
-                     "example/hal_example/*", "**/get-started-keil.md"] 
+                     "example/hal_example/*", "**/get-started-keil.md"]

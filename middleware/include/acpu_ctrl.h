@@ -27,6 +27,17 @@ extern "C" {
 #define ACPU_ERR_OK         0
 #define ACPU_ERR_ASSERT     0xff
 
+#define ACPU_MAX_MAILBOX    3
+#define ACPU_USE_APP_HEAP   0
+
+#if ACPU_USE_APP_HEAP
+#define ACPU_APP_HEAP_SIZE  200000
+#else
+#define ACPU_APP_HEAP_SIZE  0
+#endif
+
+#define WEBRTC_DOWNLINK_IN_ACPU    0
+
 typedef struct
 {
     void *st;
@@ -87,6 +98,14 @@ typedef struct
     void *p_scaled_area;
 } epic_rl_arg_t;
 
+typedef struct
+{
+    uint32_t heap_addr;
+    uint32_t heap_size;
+    uint32_t is_acpu_ready;
+    uint32_t reserved;
+} hcpu_acpu_share_mem_t;
+
 /** ACPU task name macro */
 #define ACPU_TASK_INVALID                (0)
 #define ACPU_TASK_0                      (1)
@@ -101,16 +120,28 @@ typedef struct
 #define ACPU_TASK_audio_3a_close         (10)
 #define ACPU_TASK_audio_3a_downlink      (11)
 #define ACPU_TASK_audio_3a_uplink        (12)
-#define ACPU_TASK_read                   (13)
-#define ACPU_TASK_write                  (14)
-#define ACPU_TASK_epic_rl                (15)
-#define ACPU_TASK_COUNT                  (16)
+#define ACPU_TASK_audio_3a_uplink_ssl    (13)
+#define ACPU_TASK_read                   (14)
+#define ACPU_TASK_write                  (15)
+#define ACPU_TASK_epic_rl                (16)
+#define ACPU_TASK_webrtc_open            (17)
+#define ACPU_TASK_webrtc_close           (18)
+#define ACPU_TASK_webrtc_uplink          (19)
+#define ACPU_TASK_webrtc_downlink        (20)
+#define ACPU_TASK_MP3Decode              (21)
+#define ACPU_TASK_MP3Init                (22)
+#define ACPU_TASK_MP3Deinit              (23)
+#define ACPU_TASK_print_heap_info        (24)
+
+
+
 
 /** HCPU task name */
 #define HCPU_TASK_INVALID                (0)
 #define HCPU_TASK_MALLOC                 (1)
 #define HCPU_TASK_FREE                   (2)
-#define HCPU_TASK_PRINTF                 (3)
+#define HCPU_TASK_REALLOC                (3)
+#define HCPU_TASK_PRINTF                 (4)
 
 
 /** Power on ACPU, no need to be called by user

@@ -43,124 +43,52 @@ static uint16_t g_cache_max_font_size = FONT_SUBTITLE;
 #if USE_CACHE_MANGER
 static FTC_Manager cache_manager;
 static FTC_CMapCache cmap_cache;
-static FTC_ImageCache image_cache;
+static FTC_SBitCache sbit_cache;
+/* L1 single-glyph cache: stores metrics + bitmap pointer of the most recent
+ * lookup. Optimized for the dsc->bitmap back-to-back call pattern inside
+ * draw_letter(). The bitmap pointer points into the FTC-managed buffer, so it
+ * is invalidated before any new FTC query (see last_glyph.font_dsc = NULL). */
+static struct
+{
+    const lv_freetype_font_fmt_dsc_t *font_dsc; /* cache key: owning font dsc */
+    const void *face_source;                    /* cache key: font face source  */
+    uint32_t font_size;                         /* cache key: pixel size        */
+    uint32_t letter;                            /* cache key: unicode codepoint */
+    lv_font_glyph_dsc_t glyph;                  /* cached glyph metrics         */
+    uint8_t *bitmap;                            /* cached bitmap ptr (FTC buf)  */
+} last_glyph;
 
-/*
- * Rotating scratch buffers holding the glyph bitmaps handed to the renderer.
- *
- * The bitmap of FTC_ImageCache_Lookup belongs to the cache and may be evicted
- * by any later lookup, while draw_letter blits it through the EPIC GPU
- * asynchronously, so the pointer handed out has to stay valid - and hold the
- * box_w bytes/row layout LVGL expects for A8 - after the callback returns.
- *
- * A slot that was handed out is only recycled once
- * draw_ctx->wait_for_finish() reports the GPU idle.
- */
-#define GLYPH_SNAPSHOT_SLOTS 4
-
+/* L2 metrics-only cache entry: stores glyph metrics (adv_w, box_w/h, ofs_x/y,
+ * bpp) but NOT the bitmap pointer. Safe against FTC eviction because metrics
+ * are plain values copied out of the glyph. Bitmap is fetched lazily in
+ * get_glyph_bitmap_cache_cb() on L2 hit. */
 typedef struct
 {
-    uint8_t  *buf;
-    uint32_t  buf_size;
-    bool      handed_out; /* returned to the renderer since the last GPU sync */
-} glyph_snapshot_t;
+    const lv_freetype_font_fmt_dsc_t *font_dsc; /* cache key: owning font dsc */
+    const void *face_source;                    /* cache key: font face source  */
+    uint32_t font_size;                         /* cache key: pixel size        */
+    uint32_t letter;                            /* cache key: unicode codepoint */
+    lv_font_glyph_dsc_t glyph;                  /* cached glyph metrics only    */
+} freetype_glyph_metrics_t;
 
-static glyph_snapshot_t glyph_snapshots[GLYPH_SNAPSHOT_SLOTS];
-static uint8_t glyph_snapshot_next;
+/* 64-slot hash cache (L2). 64 is a power of two so hash % 64 is hash & 0x3F.
+ * Each entry is ~50 bytes, total ~3.2 KB — enough to cover the characters
+ * visible on a single screen. */
+static freetype_glyph_metrics_t glyph_metrics[64];
+
+/* Hash a (dsc, letter) pair into one of the 64 L2 slots.
+ * Mix in letter bits, font size, and face pointer bits so that different
+ * fonts/sizes do not collide on the same slot unnecessarily. */
+static freetype_glyph_metrics_t *freetype_metrics_slot(const lv_freetype_font_fmt_dsc_t *dsc,
+                                                     uint32_t letter)
+{
+    uint32_t hash = letter ^ (letter >> 6) ^ dsc->font_size ^ (uint32_t)((uintptr_t)dsc->face_source >> 4);
+    return &glyph_metrics[hash % (sizeof(glyph_metrics) / sizeof(glyph_metrics[0]))];
+}
 
 /* FTC has no locking of its own, so a flush requested from another thread
  * must run on the rendering thread, between two lookups. */
 static volatile uint8_t g_ftc_flush_pending;
-
-#ifdef DRV_EPIC_NEW_API
-extern void *ft_smalloc(size_t nbytes);
-extern void ft_sfree(void *ptr);
-#else
-static void glyph_snapshot_sync_gpu(void)
-{
-    lv_disp_t *disp = _lv_refr_get_disp_refreshing();
-    int i;
-
-    /* Text can also be rendered outside a display refresh (e.g. canvas);
-     * the GPU queue is global, so any display's wait hook serves. */
-    if (!disp) disp = lv_disp_get_default();
-
-    if (disp && disp->driver && disp->driver->draw_ctx &&
-            disp->driver->draw_ctx->wait_for_finish)
-    {
-        disp->driver->draw_ctx->wait_for_finish(disp->driver->draw_ctx);
-    }
-
-    for (i = 0; i < GLYPH_SNAPSHOT_SLOTS; i++)
-    {
-        glyph_snapshots[i].handed_out = false;
-    }
-}
-#endif
-
-static const uint8_t *glyph_snapshot_store(const FT_Bitmap *bitmap)
-{
-    uint32_t need = (uint32_t)bitmap->width * bitmap->rows;
-    glyph_snapshot_t *s = &glyph_snapshots[glyph_snapshot_next];
-    uint8_t *dst_buf;
-
-    if (need == 0) return NULL;
-
-#ifdef DRV_EPIC_NEW_API
-    /*
-     * The render list holds the glyph pointer until the frame is blitted, so
-     * a buffer cannot be reused within a frame. Give every glyph its own ft
-     * heap block: ft_sfree defers the free while the pipeline still
-     * references it (ref-counted through MEM_ASYN_FONT).
-     */
-    dst_buf = ft_smalloc(need);
-    if (!dst_buf) return NULL;
-    if (s->buf) ft_sfree(s->buf);
-    s->buf = dst_buf;
-    s->buf_size = need;
-#else
-    if (s->handed_out)
-    {
-        glyph_snapshot_sync_gpu();
-    }
-
-    if (s->buf_size < need)
-    {
-        uint8_t *nbuf = rt_realloc(s->buf, need);
-        if (!nbuf) return NULL;
-        s->buf = nbuf;
-        s->buf_size = need;
-    }
-    dst_buf = s->buf;
-#endif
-
-    /* FT gray bitmaps may have pitch != width, and a negative pitch for a
-     * bottom-up layout; LVGL A8 rows are exactly box_w bytes. */
-    {
-        const uint8_t *src = bitmap->buffer;
-        int pitch = bitmap->pitch;
-        uint8_t *dst = dst_buf;
-        unsigned int row;
-
-        if (pitch < 0)
-        {
-            src += (unsigned int)(-pitch) * (bitmap->rows - 1);
-        }
-
-        for (row = 0; row < bitmap->rows; row++)
-        {
-            memcpy(dst, src, bitmap->width);
-            dst += bitmap->width;
-            src += pitch;
-        }
-    }
-
-#ifndef DRV_EPIC_NEW_API
-    s->handed_out = true;
-#endif
-    glyph_snapshot_next = (glyph_snapshot_next + 1) % GLYPH_SNAPSHOT_SLOTS;
-    return dst_buf;
-}
 
 /* Unicode whitespace codepoints that legitimately render to an empty bitmap
  * while still advancing the pen. */
@@ -539,6 +467,8 @@ static freetype_face_source_t *freetype_face_source_acquire(const char *font_lib
 static void freetype_face_source_release(freetype_face_source_t *src)
 {
     freetype_face_source_t **pp;
+    last_glyph.font_dsc = NULL;
+    memset(glyph_metrics, 0, sizeof(glyph_metrics));
 
     if (!src) return;
     if (--src->ref_count > 0) return;
@@ -614,6 +544,8 @@ static FT_Error  font_Face_Requester(FTC_FaceID  face_id,
  */
 static FT_Error freetype_lookup_size(FTC_Scaler scaler, FT_Size *asize)
 {
+    last_glyph.font_dsc = NULL;
+    memset(glyph_metrics, 0, sizeof(glyph_metrics));
     FT_Face face;
     FT_Error error;
 
@@ -632,37 +564,33 @@ FT_Error lv_freetype_lookup_size(FTC_Scaler scaler, FT_Size *asize)
 
 /* The returned glyph belongs to the FTC and is only valid until the next
  * lookup - copy out anything that must survive. */
-static FT_BitmapGlyph freetype_lookup_glyph(lv_freetype_font_fmt_dsc_t *dsc, uint32_t unicode_letter)
+static FTC_SBit freetype_lookup_glyph(lv_freetype_font_fmt_dsc_t *dsc, uint32_t unicode_letter)
 {
     FT_UInt glyph_index;
     FT_UInt charmap_index;
     FT_Error error;
     uint32_t max_box;
-    FT_BitmapGlyph glyph_bitmap;
+    FTC_SBit glyph_bitmap;
     FT_Face face;
-    FT_Size face_size = NULL;
-    struct FTC_ScalerRec_ scaler;
     FTC_ImageTypeRec desc_type;
     FTC_FaceID face_id = (FTC_FaceID)dsc->face_source;
-    FT_Glyph image_glyph = NULL;
 
-    if (!face_id) return NULL;
+    /* Any FTC query below may evict a glyph from the SBit cache, which would
+     * invalidate last_glyph.bitmap. Drop L1 first to avoid a dangling pointer. */
+    last_glyph.font_dsc = NULL;
+    if (!cache_manager || !face_id) return NULL;
 
-    memset(&scaler, 0, sizeof(scaler));
-    scaler.face_id = face_id;
-    scaler.width = dsc->font_size;
-    scaler.height = dsc->font_size;
-    scaler.pixel = 1;
-    error = freetype_lookup_size(&scaler, &face_size);
-    if (error || !face_size || !face_size->face || !face_size->face->charmap)
+    /* Look up the FT_Face directly. This replaces the old two-step
+     * freetype_lookup_size() + face_size->face path: FTC_SBitCache_Lookup
+     * below resolves the size itself, so pre-looking-up the size was redundant. */
+    error = FTC_Manager_LookupFace(cache_manager, face_id, &face);
+    if (error || !face || !face->charmap)
     {
         return NULL;
     }
 
-    face = face_size->face;
     desc_type.face_id = face_id;
-    /* FT_LOAD_NO_BITMAP: embedded bitmap strikes are typically 1bpp MONO
-     * (pitch = width/8); everything downstream assumes 8bpp gray rows. */
+    /* The registered SBit conversion callback expects 8bpp gray input. */
     desc_type.flags = FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL | FT_LOAD_NO_BITMAP;
     desc_type.height = dsc->font_size;
     desc_type.width = dsc->font_size;
@@ -670,26 +598,21 @@ static FT_BitmapGlyph freetype_lookup_glyph(lv_freetype_font_fmt_dsc_t *dsc, uin
     charmap_index = FT_Get_Charmap_Index(face->charmap);
     glyph_index = FTC_CMapCache_Lookup(cmap_cache, face_id, charmap_index, unicode_letter);
     if (0 == glyph_index) return NULL;
-    error = FTC_ImageCache_Lookup(image_cache, &desc_type, glyph_index, &image_glyph, NULL);
-    if (error || !image_glyph)
-    {
-        return NULL;
-    }
-    if (image_glyph->format != FT_GLYPH_FORMAT_BITMAP)
+    error = FTC_SBitCache_Lookup(sbit_cache, &desc_type, glyph_index, &glyph_bitmap, NULL);
+    if (error || !glyph_bitmap)
     {
         return NULL;
     }
 
-    glyph_bitmap = (FT_BitmapGlyph)image_glyph;
     max_box = (uint32_t)dsc->font_size * 4;
-    if (((glyph_bitmap->bitmap.width || glyph_bitmap->bitmap.rows) && !glyph_bitmap->bitmap.buffer) ||
-            (glyph_bitmap->bitmap.width && !glyph_bitmap->bitmap.rows) ||
-            (!glyph_bitmap->bitmap.width && glyph_bitmap->bitmap.rows) ||
-            glyph_bitmap->bitmap.width > max_box || glyph_bitmap->bitmap.rows > max_box)
+    if (((glyph_bitmap->width || glyph_bitmap->height) && !glyph_bitmap->buffer) ||
+            (glyph_bitmap->width && !glyph_bitmap->height) ||
+            (!glyph_bitmap->width && glyph_bitmap->height) ||
+            glyph_bitmap->width > max_box || glyph_bitmap->height > max_box)
     {
         return NULL;
     }
-    if (glyph_bitmap->bitmap.width && glyph_bitmap->bitmap.pixel_mode != FT_PIXEL_MODE_GRAY)
+    if (glyph_bitmap->width && glyph_bitmap->format != FT_PIXEL_MODE_GRAY)
     {
         return NULL;
     }
@@ -699,7 +622,11 @@ static FT_BitmapGlyph freetype_lookup_glyph(lv_freetype_font_fmt_dsc_t *dsc, uin
 
 static bool get_glyph_dsc_cache_cb(const lv_font_t *font, lv_font_glyph_dsc_t *dsc_out, uint32_t unicode_letter, uint32_t unicode_letter_next)
 {
-#ifdef EMOJI_SUPPORT
+    lv_freetype_font_fmt_dsc_t *dsc = (lv_freetype_font_fmt_dsc_t *)(font->user_data);
+    if (!dsc) return false;
+    dsc->buf = NULL;
+
+    #ifdef EMOJI_SUPPORT
     /* Process emoji sequences before any other handling (including FE0F filter) */
     int emoji_result = lv_emoji_process_glyph(unicode_letter, unicode_letter_next);
     if (emoji_result > 0)
@@ -743,19 +670,39 @@ static bool get_glyph_dsc_cache_cb(const lv_font_t *font, lv_font_glyph_dsc_t *d
         return true;
     }
 
-    FT_BitmapGlyph glyph_bitmap;
-    lv_freetype_font_fmt_dsc_t *dsc = (lv_freetype_font_fmt_dsc_t *)(font->user_data);
-
+    FTC_SBit glyph_bitmap;
     (void)unicode_letter_next;
-
-    if (!dsc) return false;
 
     /* Deferred reset_ft, see g_ftc_flush_pending. FTC_Manager_Reset also
      * drops the pinned faces, so a font file replaced on disk is picked up. */
     if (g_ftc_flush_pending)
     {
+        last_glyph.font_dsc = NULL;           /* invalidate L1 */
+        memset(glyph_metrics, 0, sizeof(glyph_metrics)); /* invalidate L2 */
         g_ftc_flush_pending = 0;
         FTC_Manager_Reset(cache_manager);
+    }
+
+    /* L1 hit: same font, size, and letter as the last lookup.
+     * Return cached metrics AND bitmap pointer — skips FTC entirely. */
+    if (last_glyph.font_dsc == dsc && last_glyph.face_source == dsc->face_source &&
+            last_glyph.font_size == dsc->font_size && last_glyph.letter == unicode_letter)
+    {
+        *dsc_out = last_glyph.glyph;
+        dsc->buf = last_glyph.bitmap;
+        return true;
+    }
+    last_glyph.font_dsc = NULL; /* L1 miss: mark it invalid before FTC lookup */
+
+    /* L2 hit: metrics found in the 64-slot hash cache.
+     * Return metrics only; dsc->buf stays NULL so that the bitmap is fetched
+     * lazily in get_glyph_bitmap_cache_cb(). */
+    freetype_glyph_metrics_t *metrics = freetype_metrics_slot(dsc, unicode_letter);
+    if (metrics->font_dsc == dsc && metrics->face_source == dsc->face_source &&
+            metrics->font_size == dsc->font_size && metrics->letter == unicode_letter)
+    {
+        *dsc_out = metrics->glyph;
+        return true;
     }
 
 #if 0//def FREETYPE_EXTERN_CACHE_AGAIN
@@ -792,12 +739,12 @@ static bool get_glyph_dsc_cache_cb(const lv_font_t *font, lv_font_glyph_dsc_t *d
         return false;
     }
 
-    dsc_out->adv_w = (glyph_bitmap->root.advance.x >> 16);
-    dsc_out->box_h = glyph_bitmap->bitmap.rows;         /*Height of the bitmap in [px]*/
-    dsc_out->box_w = glyph_bitmap->bitmap.width;        /*Width of the bitmap in [px]*/
+    dsc_out->adv_w = glyph_bitmap->xadvance;
+    dsc_out->box_h = glyph_bitmap->height;         /*Height of the bitmap in [px]*/
+    dsc_out->box_w = glyph_bitmap->width;        /*Width of the bitmap in [px]*/
     dsc_out->ofs_x = glyph_bitmap->left;                /*X offset of the bitmap in [pf]*/
-    dsc_out->ofs_y = glyph_bitmap->top - glyph_bitmap->bitmap.rows;         /*Y offset of the bitmap measured from the as line*/
-    dsc_out->bpp = 8;         /*Bit per pixel: 1/2/4/8*/
+    dsc_out->ofs_y = glyph_bitmap->top - glyph_bitmap->height;         /*Y offset of the bitmap measured from the as line*/
+    dsc_out->bpp = FT_BPP;    /*Packed bitmap depth: 2/4/8*/
     dsc_out->is_placeholder = false;
 
     /* Whitespace renders to nothing legitimately; any other empty glyph has
@@ -808,6 +755,25 @@ static bool get_glyph_dsc_cache_cb(const lv_font_t *font, lv_font_glyph_dsc_t *d
         return false;
     }
 
+    /* Reuse the FTC bitmap in get_glyph_bitmap_cache_cb(). */
+    dsc->buf = (uint8_t *)glyph_bitmap->buffer;
+
+    /* Populate L1: store metrics + bitmap pointer for the next back-to-back
+     * get_glyph_bitmap_cache_cb() call on the same glyph. */
+    last_glyph.font_dsc = dsc;
+    last_glyph.face_source = dsc->face_source;
+    last_glyph.font_size = dsc->font_size;
+    last_glyph.letter = unicode_letter;
+    last_glyph.glyph = *dsc_out;
+    last_glyph.bitmap = dsc->buf;
+
+    /* Populate L2: store metrics only (no bitmap pointer — FTC may evict it).
+     * On L2 hit the bitmap is re-fetched lazily in get_glyph_bitmap_cache_cb(). */
+    metrics->font_dsc = dsc;
+    metrics->face_source = dsc->face_source;
+    metrics->font_size = dsc->font_size;
+    metrics->letter = unicode_letter;
+    metrics->glyph = *dsc_out;
     return true;                /*true: glyph found; false: glyph was not found*/
 }
 
@@ -818,7 +784,6 @@ static bool get_glyph_dsc_cache_cb(const lv_font_t *font, lv_font_glyph_dsc_t *d
     static const uint8_t *get_glyph_bitmap_cache_cb(const struct _lv_font_t *font, lv_font_glyph_dsc_t *desc, uint32_t unicode_letter, uint8_t *param)
 #endif
 {
-    FT_BitmapGlyph glyph_bitmap;
     lv_freetype_font_fmt_dsc_t *dsc = (lv_freetype_font_fmt_dsc_t *)(font->user_data);
 
 #if 0//def FREETYPE_EXTERN_CACHE_AGAIN
@@ -830,14 +795,17 @@ static bool get_glyph_dsc_cache_cb(const lv_font_t *font, lv_font_glyph_dsc_t *d
 
     if (!dsc) return NULL;
 
-    /* Cache-hot re-lookup: the matching get_glyph_dsc ran moments ago. */
-    glyph_bitmap = freetype_lookup_glyph(dsc, unicode_letter);
-    if (!glyph_bitmap)
+    /* Lazy bitmap load: on an L2-hit path dsc->buf is NULL (metrics-only cache).
+     * Fetch the bitmap from FTC now — this only happens when the caller actually
+     * needs pixels, not for layout/width queries that call get_glyph_dsc alone. */
+    if (!dsc->buf && unicode_letter >= 0x20)
     {
-        return NULL;
+        FTC_SBit glyph_bitmap = freetype_lookup_glyph(dsc, unicode_letter);
+        if (!glyph_bitmap) return NULL;
+        dsc->buf = (uint8_t *)glyph_bitmap->buffer;
     }
 
-    return glyph_snapshot_store(&glyph_bitmap->bitmap);
+    return (const uint8_t *)dsc->buf;
 }
 #else
 static bool get_glyph_dsc_cb(const lv_font_t *font, lv_font_glyph_dsc_t *dsc_out, uint32_t unicode_letter, uint32_t unicode_letter_next)
@@ -982,10 +950,10 @@ int lv_freetype_init(uint16_t max_faces, uint16_t max_sizes, uint32_t max_cache_
         rt_kprintf("Failed to open Cmap Cache\n");
         return error;
     }
-    error = FTC_ImageCache_New(cache_manager, &image_cache);
+    error = FTC_SBitCache_New(cache_manager, &sbit_cache);
     if (error)
     {
-        rt_kprintf("Failed to open image cache\n");
+        rt_kprintf("Failed to open SBit cache\n");
         return error;
     }
 #endif
@@ -1056,7 +1024,12 @@ int lv_freetype_font_init(lv_font_t *font, const char *font_lib_addr, int font_l
         }
 
         font->line_height = (face_size->metrics.height >> 6);
-        font->base_line = -(face_size->metrics.descender >> 6) + 4;  /*Base line measured from the top of line_height*/
+        /* Base line = |descender| per the official LVGL standard (aligned with the PC/customer
+         * simulator); no extra +4 is added. If the TTF's declared descender is too small, the
+         * descenders of g/j/p/q/y on the last line may exceed the clip edge and lose pixels at
+         * the bottom. Do not compensate globally here (it shifts all text upward); instead leave
+         * bottom space in the app via pad_bottom / a taller widget for the last line. */
+        font->base_line = -(face_size->metrics.descender >> 6);
     }
     else
 #endif
@@ -1088,7 +1061,12 @@ int lv_freetype_font_init(lv_font_t *font, const char *font_lib_addr, int font_l
         }
 
         font->line_height = (dsc->face->size->metrics.height >> 6);
-        font->base_line = -(dsc->face->size->metrics.descender >> 6) + 4;  /*Base line measured from the top of line_height*/
+        /* Base line = |descender| per the official LVGL standard (aligned with the PC/customer
+         * simulator); no extra +4 is added. If the TTF's declared descender is too small, the
+         * descenders of g/j/p/q/y on the last line may exceed the clip edge and lose pixels at
+         * the bottom. Do not compensate globally here (it shifts all text upward); instead leave
+         * bottom space in the app via pad_bottom / a taller widget for the last line. */
+        font->base_line = -(dsc->face->size->metrics.descender >> 6);
     }
 
 #if USE_CACHE_MANGER
@@ -1164,6 +1142,8 @@ void lv_freetype_close_font(void)
 
 #if USE_CACHE_MANGER
     if (cache_manager) FTC_Manager_Done(cache_manager);
+    last_glyph.font_dsc = NULL;
+    memset(glyph_metrics, 0, sizeof(glyph_metrics));
     cache_manager = NULL;
 #endif
 
@@ -1198,6 +1178,8 @@ void lv_freetype_clean_cache(uint8_t clean_type)
 
     //rt_kprintf("ft_clean: %d\n", clean_type);
 #if USE_CACHE_MANGER
+    last_glyph.font_dsc = NULL;
+    memset(glyph_metrics, 0, sizeof(glyph_metrics));
     //extern void list_mem();
     //list_mem();
     if (FT_CACHE_QUAD_CLEAN ==  clean_type)

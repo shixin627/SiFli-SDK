@@ -7,6 +7,8 @@
 *.uvguix.*
 /**/build_*/
 /**/build/
+# `sdk.py test run` artifacts: per-instance device.log/handler.log and the reports
+/test-out/
 /**/*.pyc
 .sconsign.dblite
 .DS_Store
@@ -44,3 +46,12 @@ tools/SifliTrace/log/
 # Per-user trace tool settings (port, baud, last-opened paths) — was committed
 # historically; untracked via `git rm --cached` once and ignored thereafter.
 tools/SifliTrace/SifliTrace.ini
+# sf-pkg generated artifacts (aggregated conanfile/fingerprint and deployed components)
+.sf-pkg/
+sf-pkgs/
+# local scratch directory of the agent sessions (build logs, manual text extracts)
+.dsh-scratch/
+# working design documents of agent sessions; durable records live in docs/design/
+docs/design/wip/
+# local skill copies for the Claude Code harness; the rule source is skills/
+.claude/skills/

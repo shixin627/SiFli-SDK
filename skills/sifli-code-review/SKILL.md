@@ -1,6 +1,6 @@
 ---
 name: sifli-code-review
-description: Review SiFli SDK code changes for coding style compliance, logic correctness, RTOS concurrency safety, unnecessary modifications, and clarity. For example code, also checks structure compliance, proj.conf minimality, and readability. For README docs, checks template compliance, clarity, CN/EN consistency, and scores the document. Supports reviewing local uncommitted changes, a local commit SHA, or fetching a specific commit from Gerrit for review.
+description: Review SiFli SDK code changes for coding style compliance, logic correctness, RTOS concurrency safety, unnecessary modifications, and clarity. For example code, also checks structure compliance, proj.conf minimality, and readability. For README docs, checks template compliance, clarity, CN/EN consistency, and scores the document. Supports reviewing local uncommitted changes, a local commit SHA, or fetching a specific commit from Gerrit for review. Also reviews test assets (`testcase.yaml`, `pytest/` suites, `tests/`) and agent docs (`.agents/`, `AGENTS.md`).
 ---
 
 # SiFli SDK Code Review
@@ -13,7 +13,11 @@ When the user says "review下代码", "审阅下代码", "审查下代码", "rev
 
 ## Step 0: Determine the Review Target
 
-Ask the user to clarify whether the review is for:
+Use the target the caller provides (an orchestrator task, a CLI argument, or the user's request).
+Ask only when the target is genuinely missing; if asking is not possible, default to local changes
+and state the assumption at the top of the report.
+
+The target is one of:
 
 1. **Local changes** — uncommitted working tree changes (default if user just says "review下代码")
 2. **Local commit SHA** — a commit that already exists in the local repository. The user provides a SHA hash (full or short, e.g. `a1b2c3d` or `028f3a59f`).
@@ -55,10 +59,7 @@ git diff <branch>..<sha>
 git checkout <sha>
 ```
 
-> **IMPORTANT**: Checking out a detached HEAD will move away from the current branch. After the review is complete, return to the original branch:
-> ```bash
-> git checkout -
-> ```
+> **IMPORTANT — STAY on the reviewed commit after the review (do NOT revert)**: Checking out a detached HEAD moves away from the current branch, but **keep the checkout once the review is done — do NOT `git checkout -` back to the original branch**. The user wants to browse the code against the report, so the working tree must remain at the reviewed commit so the line numbers quoted in the report match the code on disk. Record the original branch name (`git branch --show-current`) before checking out, and only switch back later if the user explicitly asks (`git checkout <original-branch>`).
 
 **Step 4 — Read the commit message:**
 ```bash
@@ -127,6 +128,8 @@ git log -1 --format=full FETCH_HEAD
 
 > **IMPORTANT — Always use `FETCH_HEAD` in `git log`**: After `git fetch`, `HEAD` is still your original branch. Running `git log -1` without `FETCH_HEAD` will show the wrong commit message. Even after `git checkout FETCH_HEAD`, using `FETCH_HEAD` is safer — there's no ambiguity about what you're reading.
 
+> **IMPORTANT — STAY on the reviewed commit after the review (do NOT revert)**: Same rule as Step 0a — after `git checkout FETCH_HEAD` and completing the review, **remain on the reviewed commit** so the user can keep browsing the code against the report. Do not `git checkout -` back to the original branch unless the user explicitly asks.
+
 ### Step 0c: Review Local Changes (default)
 
 If no Gerrit reference or local SHA is provided, review the current working tree.
@@ -143,13 +146,22 @@ Also check for untracked files:
 git status -s
 ```
 
+The working design document lives in `docs/design/wip/`, which is git-ignored, so it never shows
+up there; when the task has one, read it from the path given in the task prompt.
+
 ## Step 1: Classify Changed Files
 
-Classify each changed file into one of four categories:
+Classify each changed file into one of six categories:
 - **General code**: C source/header files, build scripts (SConscript, SConstruct, Kconfig), configuration files
 - **Example README**: `README.md` or `README_EN.md` files in an example directory
 - **Example code**: C source/header files in `example/` directories (which also requires the general code checks)
 - **SDK documentation**: files under `docs/` directory (`.md`, `.rst`)
+- **Test code**: `pytest/` suites (e.g. `example/*/pytest/`), `testcase.yaml`, the framework's own
+  tests (`tools/sdk_test/tests/**`, `tools/lab_agent/tests/**`), and `tests/**` (Python test files).
+  Also requires the general code checks for the code they contain, plus Step 6. The rest of
+  `tools/sdk_test/` and `tools/lab_agent/` is framework implementation: review it as general code.
+- **Agent docs**: `.agents/`, `AGENTS.md` and similar. Review with Step 3b's clarity and consistency
+  lens; do not score.
 
 > **CRITICAL — Read source files yourself; do NOT delegate to sub-agents.**
 >
@@ -234,6 +246,7 @@ Check against the project's `.clang-format` (Allman brace style, 4-space indent)
 - Are RT-Thread IPC calls used correctly (message queues, mailboxes, events)?
 - Are calls to non-reentrant functions (e.g., `malloc`, `printf`) safe in the context they're called from?
 - Check for potential deadlocks: consistent lock ordering, no nested locks that could invert.
+- Passing a pointer to a local variable into any API whose name contains `async` (e.g. RT-Thread control codes ending in `_ASYNC`, such as `RTGRAPHIC_CTRL_GET_BRIGHTNESS_ASYNC`). The driver writes back through that pointer after the call returns; by then the calling function has returned and the stack frame is gone, so the writeback is use-after-scope (intermittent corruption, stack stomping, HardFault). 
 
 ### 2.4 Unnecessary Changes
 
@@ -241,6 +254,7 @@ Check against the project's `.clang-format` (Allman brace style, 4-space indent)
 - Are there commented-out code blocks left in? They should be removed.
 - Are there leftover debug `LOG_D` / `rt_kprintf` statements?
 - Are there changes that don't relate to the stated purpose of the commit?
+- Can one scope name the diff's sub-system? A diff that cannot belongs in separate commits (Step 5.5).
 - Are there whitespace-only lines added or removed?
 
 ### 2.5 Code Clarity & Comments
@@ -249,7 +263,10 @@ Check against the project's `.clang-format` (Allman brace style, 4-space indent)
 - Are magic numbers replaced with named constants or macros?
 - Are function names descriptive of what they do?
 - Is there appropriate use of `LOG_D`/`LOG_I`/`LOG_W`/`LOG_E` (via ulog, not `rt_kprintf`) for logging?
-- Are key design decisions or non-obvious behaviors commented?
+- Do comments explain non-obvious constraints, formulas, references and design, rather than only
+  paraphrasing the adjacent statement (required doxygen headings aside)? Flag comments that record
+  the authoring or debugging process, or earlier versions and alternatives, and apply the
+  cover-the-comment test in `AGENTS.md` §Coding Style to every added statement comment.
 
 ### 2.6 Functional Correctness
 
@@ -444,9 +461,11 @@ Rate the example code from a reader's perspective on:
 - **Structure** — is the code well-organized?
 - **Documentation** — are comments helpful and sufficient?
 
-## Step 5: Commit Message Review (local SHA and Gerrit commits)
+## Step 5: Commit Message Review
 
-When reviewing a specific commit (local SHA or Gerrit), also check the commit message. First, read it:
+Check the commit message whenever the input includes one, or names a revision whose message can be
+read (local SHA, Gerrit change, or a message supplied with the task). If a message is expected but
+unavailable, report that instead of skipping the step. First, read it:
 
 **For local commit SHA:**
 ```bash
@@ -460,33 +479,68 @@ git log -1 --format=full FETCH_HEAD
 
 The project follows a commit template (from `.commit_template`):
 
-```
-[bug|new|opt|chore][module_name] one line description
+```text
+<type>(<scope>): one line description
 
-redmine: #id, REDMINE-id
+The problem the commit addresses.
+
+What the commit does about it.
+
 ext-redmine: #id, REDMINE-id
-
-[Description in detail]
-Describe the change in more detail, e.g. how is the problem fixed, why do you make the modification in this way, explain the feature in more details
 ```
 
 ### 5.1 Subject Line (First Line)
 
-- **Tag format**: Should start with one of `[bug]`, `[new]`, `[opt]`, `[chore]` followed by `[module_name]`.
-  - `[bug]` — bug fix
-  - `[new]` — new feature
-  - `[opt]` — optimization/refinement
-  - `[chore]` — chore/maintenance
-- **Module name**: The tag should identify the module being changed, e.g. `[ble]`, `[drv][adc]`, `[hal][gpio]`, `[rtos]`.
-- **One-line description**: After the tags, a concise one-line summary of what the change does. Should clearly state what bug was fixed or what feature was added. Not too vague ("fix bug" is bad; "fix null pointer dereference in audio callback" is good).
-- **Length**: The subject line should generally be under 72 characters (the tags help categorize, so the description part should be brief).
+- **Header format**: `<type>(<scope>): <subject>` — Conventional Commits. The scope is required.
+  - `feat` — new feature
+  - `fix` — bug fix
+  - `docs` — documentation only
+  - `style` — formatting/whitespace, no behavior change
+  - `refactor` — restructuring without behavior change
+  - `perf` — performance improvement
+  - `test` — tests only
+  - `build` — build system or dependencies
+  - `ci` — CI configuration
+  - `chore` — maintenance
+  - `revert` — reverts an earlier commit
+- **Scope**: The module being changed, nesting expressed with `/`, e.g. `drv/usb`, `hal/adc`, `example/rt_device/uart`.
+- **Breaking change**: Append `!` before the colon (`feat(api)!: ...`) and explain it in a `BREAKING CHANGE:` footer.
+- **Length**: The subject line should generally be under 72 characters.
+
+- **One-line description — MUST pass the "git log --oneline" test**:
+  > Ask yourself: *If I read only this title in `git log --oneline` 6 months from now, would I know what changed and why?*
+  >
+  > If the answer is no, flag it as a **问题**.
+
+  The description must state **what was done and to what end**, not merely what the diff shows. It answers "what changed?" for someone scanning history — it does NOT need to explain why (that's the body's job), but it must be specific enough that the reader can decide whether this commit is relevant to their investigation.
+
+  **Anti-patterns — flag these as 问题**:
+
+  | Anti-pattern | Why it fails | Better |
+  |---|---|---|
+  | Describes the mechanism, not the effect | Reader doesn't care HOW you changed code; they care WHAT changed | "Modify function call code" → "Align avrcp cover art call with updated API" |
+  | Generic verb without concrete object | "Fix bug", "Update code", "Optimize" — which bug? what code? | "Fix NULL deref in audio callback" |
+  | Restates the diff literally | "Remove variable X", "Add parameter Y" — diff already shows this | "Simplify avrcp address conversion by using bt_notify_device_mac_t directly" |
+  | Vague module-only reference | "Modify bt_sifli" — what about it? | "Unify AVRCP device address type across all control functions" |
+
+  **Good examples** (specific enough to locate the change in history):
+  - `fix(ble): fix NULL pointer dereference in AVRCP volume set callback`
+  - `refactor(hal/gpio): replace hardcoded pin numbers with Kconfig macros`
+  - `feat(drv/adc): add support for continuous sampling mode on SF32LB57`
 
 ### 5.2 Detailed Description
 
 - **Explanation of WHY**: The description should explain **why** the change was made, not just restate what the diff shows. What problem existed? How was it discovered?
 - **Explanation of HOW**: For non-trivial fixes, explain the approach: why was this specific fix chosen over alternatives? Are there any trade-offs?
+- **Lead with the point**: The first sentence names the point — the problem when the body reports one, otherwise the decision. Length is not the problem — a long body is fine when every paragraph carries something the diff cannot show; ordering is what buries the point.
+- **Problem and resolution split — flag as 问题**: when the body carries both, each gets its own paragraph, separated by a blank line, and the roles must be obvious from the first sentence without a label: the first paragraph describes the failing state and its consequence; the second opens with the decision or the approach ("State …", "Replace …", "Keep …"), not with a restatement of the problem. A single block that interleaves them, or two paragraphs the reader has to disambiguate, fails this check.
+- **No diff recital — flag as 问题**: The body must not tour the diff ("the first block adds…, the second renames…, the third updates the call site"). Name a file, function or flag only where the reader needs it to follow the decision. If the body can be reconstructed by reading the diff hunk by hunk, it adds nothing and the important part is lost among the rest.
 - **Clarity**: The description should be understandable to someone not familiar with the specific bug/feature. Avoid internal jargon without explanation.
-- **Redmine links**: If applicable, include `redmine:` and `ext-redmine:` references.
+- **Body width**: Wrap the body at the width `.commit_template`'s body comment asks for — it is the
+  single source, do not restate the number here. Measure the message as committed — the
+  `git commit -F` file before the commit, `git log -1 --format=%B <rev>` after it — not a draft
+  or a re-wrapped copy, and confirm no body line exceeds that width.
+- **Redmine links**: Include the `ext-redmine: #id, REDMINE-id` footer; it is required on `main` and `release/*` branches.
 
 ### 5.3 English Quality
 
@@ -497,13 +551,100 @@ Describe the change in more detail, e.g. how is the problem fixed, why do you ma
 
 ### 5.4 Completeness
 
-- Does the commit message cover all the changes in the diff?
-- If the commit touches multiple modules, does the description address each?
-- Are any significant side-effects or behavioral changes mentioned?
+- Does the message account for the change as a whole — is any significant behavior or side-effect left unexplained?
+- If the commit touches several modules, does one connected account of why they change together cover them (not one paragraph per module)? A per-module inventory ("changes X, Y and Z") is the diff recital of 5.2, not completeness.
 
-## Step 6: Output Format
+### 5.5 Atomicity
+
+- **One logical change per commit.** The commit is the unit of review and of revert: unrelated
+  areas belong in separate commits, each revertable on its own. Split a change that spans them.
+- Several modules may move in one commit when they move for the same reason — that is still one
+  logical change, and what separates two changes is the reason, not the module boundary. A rule
+  and the template carrying it are one sub-system; so are a driver and the board file that
+  enables it. 5.4's single connected account, and one scope (5.1) naming that sub-system, must
+  cover the diff; whatever they cannot cover is a second change, and its presence is a 问题.
+- Formatting-only edits and drive-by fixes never ride along (Step 2.4).
+
+## Step 6: Test Code Review (for test assets)
+
+Applies to the test code classified in Step 1. Review the level first, then the quality. Level and
+carrier are independent: a unit test may run on a real board, and an E2E case may run under QEMU.
+
+This repo has two levels:
+
+- **Unit test** — the module under test is the only subject. Its dependencies may be a real
+  peripheral, a RAM-backed register model, or CMock stubs; that does not change the level. Stubbing
+  a dependency that is part of board bring-up (clock, UART, MPI, the whole HAL) is not possible on a
+  real board — the board will not boot; put that case on the QEMU carrier. Other isolatable
+  dependencies follow autotest guide §7.3 and are not restricted by carrier.
+- **End-to-end (E2E)** — the module's external interface and behavior after integration with the
+  other modules: the final effect.
+
+### 6.1 Level Fit
+
+A **seam** is a boundary where the module under test meets something whose behavior it does not
+define (transport, storage, boot, timing/concurrency, link layout, external peer). It is where a
+unit test substitutes a model; every substitution is an assumption that only a real-side test can
+close.
+
+- Does a unit test cover the module's contract — parsing, state machine, arithmetic and boundary,
+  error codes?
+- Does an E2E cover the module's external interface and behavior, and does the case name the real
+  seams it crosses (transport, storage, boot, timing/concurrency, link layout, external peer)?
+- Is one case trying to serve both purposes? Ask for a split: one asserts the module's contract,
+  one asserts the final effect.
+- Is the carrier justified? Re-running pure logic on a real board wastes bench time unless the
+  point is the board's own autorun/parse path (`unit_test.board`); hardware-dependent behavior
+  verified only against a RAM model is a coverage hole. A HAL whose `Instance` is supplied by the
+  caller runs its real implementation on QEMU with RAM registers (`hal_real`), which closes register
+  write semantics but not timing or interrupts.
+
+### 6.2 Coverage Complement
+
+- Do the unit and E2E cases test different things? The same assertion at both levels should be
+  removed from the E2E or downgraded.
+- Does every real seam have at least one test that uses the real side? A board-level unit test can
+  close a driver↔hardware seam; an E2E is not required for that.
+
+### 6.3 Can It Fail
+
+- Does every new case come with reverse-verification evidence: the sabotage, the assertion expected
+  to go red, and the observed output? For a changed existing assertion, the sabotage must land on
+  that assertion. One sabotage per case is enough; a case with ten assertions does not need ten.
+- Does the sabotage target the behavior the case claims to cover? Editing a log line until a
+  grep-based assertion fails does not count unless the log line is itself the contract. For
+  `console` cases, offline verification with synthetic transcripts is valid (first/middle/last
+  occurrence defects and shuffled output); see the autotest guide.
+- Severity: a new case without that evidence is **问题**; a claimed defect fix with no case that
+  would have failed before the fix is **严重**.
+
+### 6.4 Determinism and Isolation
+
+- No fixed `sleep` as synchronization; wait for the event with a timeout.
+- Device state is reset between cases; a case does not depend on a previous case's output.
+- Within a `console` case, `ordered` entries share one cursor: a later entry can borrow its text
+  from the next occurrence, so a defective first occurrence still passes. Anchor the assertion
+  inside a single match, or split the transcript into blocks.
+- Expected strings come from the actual device log, not from the source or README.
+
+### 6.5 Assertion Strength
+
+- Assert on external behavior and real data: bytes on the wire, return value plus side effect, the
+  resulting device state.
+- `assert x is not None`, "no exception", and "the log contains X" are not proof of functional
+  correctness, unless the log line is itself the contract.
+
+### 6.6 Reporting
+
+Describe every case with three separate attributes: level (unit / E2E), carrier (host / QEMU /
+board), and the seam it closes. Do not infer the level from the harness name or from the carrier.
+
+## Step 7: Output Format
 
 **审查报告请使用中文撰写。**
+
+Every finding carries a machine-readable `severity: critical|high|medium|low`; the Chinese label is
+derived from it: critical/high → 严重, medium → 问题, low → 建议.
 
 Present the review as a structured report:
 
@@ -513,7 +654,7 @@ Present the review as a structured report:
 ### 审查文件
 - [list of files]
 
-### 类别: [通用代码 / 例程代码 / README / SDK 文档]
+### 类别: [通用代码 / 例程代码 / README / SDK 文档 / 测试代码 / Agent 文档]
 
 #### 1. 代码风格
 [Findings, each marked as OK / 问题 / 建议]
@@ -576,13 +717,29 @@ Present the review as a structured report:
 [Brief justification on clarity, CN/EN consistency, and English quality]
 ```
 
-**[If local SHA or Gerrit commit, add:]**
+**[If test code, add:]**
+
+```
+### 测试审查
+
+#### 级别与接缝
+[unit / E2E, carrier, seams crossed; level fit and coverage complement]
+
+#### 反向验证
+[evidence: sabotage, expected red assertion, observed output — or note it is missing]
+
+#### 未覆盖
+[seams or failure modes with no test]
+```
+
+**[If a commit message or a revision was provided, add:]**
 
 ```
 ### Commit Message 审查
 
 #### 标题行
 [Findings on tag format, description clarity, length]
+[If the message is unavailable, write "未完成：未提供提交说明" instead of omitting the section]
 
 #### 详细说明
 [Findings on why/how explanation, completeness]

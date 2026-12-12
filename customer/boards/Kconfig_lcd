@@ -399,6 +399,21 @@ if BSP_USING_BUILTIN_LCD
             select LCD_USING_EPD_OPM060DA
             select BSP_LCDC_USING_DIRECT_EPD
 
+        if LCD_USING_EPD_8BIT_OPM060DA
+            config EPD_WAVEFORM_USE_BIN
+                bool "Use binary waveform table"
+                default n
+                help
+                    Use pre-compiled binary waveform table (epd_waveform.bin) instead of
+                    source code waveform. This requires the binary file to be flashed to
+                    the wave_table partition.
+        endif
+
+        config LCD_USING_EPD_8BIT_E0470A03
+            bool "4.7inch EPD E0470A03 8bit"
+            select LCD_USING_EPD_E0470A03
+            select BSP_LCDC_USING_DIRECT_EPD
+
         config LCD_USING_DO0143FMST05
             bool "1.43 inch(466 x 466) round QADSPI/MIPI AMOLED(DO0143FMST05)"
             select LCD_USING_SH8601
@@ -607,7 +622,7 @@ if BSP_USING_BUILTIN_LCD
         default 466 if LCD_USING_DO0143FMST08
         default 466 if LCD_USING_TT151AMC60C
         default 466 if LCD_USING_DO0143FMST08_LCD_USING_TT151AMC60C
-        default 1032 if LCD_USING_EPD_8BIT_OPM060DA
+        default 1024 if LCD_USING_EPD_8BIT_OPM060DA
         default 320 if LCD_USING_YX40018ACT
 
 
@@ -729,7 +744,7 @@ endif
 
 
     config BSP_USING_LCD_FRAMEBUFFER
-        bool
+        bool "Enable LCD screen sized framebuffer manager module"
         default n
 
 

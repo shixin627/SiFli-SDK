@@ -9,12 +9,12 @@
 
 
 /** @addtogroup BF0_HAL_Driver
-  * @{
-  */
+ * @{
+ */
 
 /** @addtogroup EPIC
-  * @{
-  */
+ * @{
+ */
 
 #if defined(HAL_EPIC_MODULE_ENABLED)||defined(_SIFLI_DOXYGEN_)
 //extern void rt_kprintf(const char *fmt, ...);
@@ -122,7 +122,7 @@ static void EPIC_DEBUG_PRINT_FLOAT_MATRIX(const char *s, const sifli_matrix_3x3_
                                     || (EPIC_COLOR_A8 == (c)) || (EPIC_COLOR_MONO == (c)))
 #define IS_YUV_COLOR_MODE(c)       (EPIC_COLOR_YUV_FLAG == (EPIC_COLOR_YUV_FLAG&(c)))
 #define IS_NO_ALPHA_COLOR_MODE(c)  ((EPIC_COLOR_RGB565 == (c)) || (EPIC_COLOR_RGB565_SWAP == (c)) || (EPIC_COLOR_RGB888 == (c)) || IS_YUV_COLOR_MODE(c) \
-                                    || (EPIC_COLOR_MONO == (c)) || EPIC_IS_GRAY_COLOR_MODE(c))
+                                    || (EPIC_COLOR_MONO == (c)) || EPIC_IS_GRAY_COLOR_MODE(c) || (EPIC_COLOR_JPEG == (c)))
 #define IS_EZIP_COLOR_MODE(c)       (EPIC_COLOR_EZIP_FLAG == (EPIC_COLOR_EZIP_FLAG&(c)))
 #define IS_JPEG_COLOR_MODE(c)       (EPIC_COLOR_JPEG_FLAG == (EPIC_COLOR_JPEG_FLAG&(c)))
 #define IS_SWAPPED_COLOR_MODE(c)    (EPIC_COLOR_SWAP_FLAG == (EPIC_COLOR_SWAP_FLAG&(c)))
@@ -521,6 +521,27 @@ static void EPIC_DISABLE(EPIC_HandleTypeDef *hepic)
 
 static inline void EPIC_RUN(EPIC_HandleTypeDef *hepic)
 {
+#ifdef EPIC_SUPPORT_GREYSCALE
+    if (IS_REAL_INSTANCE(hepic->Instance))
+    {
+        uint32_t o_fmt = hepic->Instance->AHB_CTRL & EPIC_AHB_CTRL_O_FORMAT_Msk;
+        if ((EPIC_AHB_CTRL_O_FMT_GRAY8 == o_fmt)
+                || (EPIC_AHB_CTRL_O_FMT_GRAY4 == o_fmt)
+                || (EPIC_AHB_CTRL_O_FMT_GRAY2 == o_fmt)
+#ifdef EPIC_AHB_CTRL_O_FMT_F8
+                || (EPIC_AHB_CTRL_O_FMT_F8 == o_fmt)
+                || (EPIC_AHB_CTRL_O_FMT_F4 == o_fmt)
+                || (EPIC_AHB_CTRL_O_FMT_F2 == o_fmt)
+#endif /* EPIC_AHB_CTRL_O_FMT_F8 */
+           )
+        {
+            hepic->Instance->COMMAND = EPIC_COMMAND_RESET;
+            __DSB();
+            hepic->Instance->COMMAND = 0U;
+            __DSB();
+        }
+    }
+#endif /* EPIC_SUPPORT_GREYSCALE */
     //__asm("B .");
     hepic->Instance->COMMAND |= EPIC_COMMAND_START;
 }
@@ -1320,11 +1341,11 @@ static void EPIC_GetRotatedArea_Inner(EPIC_AreaTypeDef *output, uint16_t w, uint
 
 
 /**
-* @brief  Replace the pivot with the center of the layer
-* @param  fg configuration of foreground layer that's to be rotated
-* @param  rot_cfg rotation configuration
-* @retval HAL status
-* */
+ * @brief  Replace the pivot with the center of the layer
+ * @param  fg configuration of foreground layer that's to be rotated
+ * @param  rot_cfg rotation configuration
+ * @retval HAL status
+ * */
 static void EPIC_TransformVideoLayer_ReplacePivot(
     EPIC_BlendingDataType *fg,
     EPIC_TransformCfgTypeDef *rot_cfg,
@@ -1468,6 +1489,96 @@ static uint32_t LayerIdx2CH(EPIC_LAYER_IDX layer_idx)
     return ch;
 }
 
+#if defined(EPIC_SUPPORT_YUV) || defined(EPIC_SUPPORT_JPEGD)
+typedef struct
+{
+    uint16_t fub; /**< Blue U coefficient in Q8.8. */
+    uint16_t fug; /**< Green U coefficient amplitude in Q8.8. */
+    uint16_t fy;  /**< Luma coefficient in Q8.8. */
+    uint16_t fvg; /**< Green V coefficient encoded as 1024 plus its Q8.8 amplitude. */
+    uint16_t fvr; /**< Red V coefficient in Q8.8. */
+} EPIC_YuvCoefficients;
+
+static const EPIC_YuvCoefficients s_epic_yuv_coefficients[EPIC_YUV_CS_BT2020 + 1][EPIC_YUV_RANGE_FULL + 1] =
+{
+    [EPIC_YUV_CS_BT601] =
+    {
+        [EPIC_YUV_RANGE_LIMITED] = {516, 100, 298, 1024 + 208, 409},
+        [EPIC_YUV_RANGE_FULL] = {454, 88, 256, 1024 + 183, 359},
+    },
+    [EPIC_YUV_CS_BT709] =
+    {
+        [EPIC_YUV_RANGE_LIMITED] = {541, 55, 298, 1024 + 136, 459},
+        [EPIC_YUV_RANGE_FULL] = {475, 48, 256, 1024 + 120, 403},
+    },
+    [EPIC_YUV_CS_BT2020] =
+    {
+        [EPIC_YUV_RANGE_LIMITED] = {550, 48, 298, 1024 + 167, 430},
+        [EPIC_YUV_RANGE_FULL] = {482, 42, 256, 1024 + 146, 378},
+    },
+};
+
+/**
+ * @brief Select conversion coefficients, falling back to BT.601 LIMITED for an invalid pair.
+ * @param color_space Input color space.
+ * @param[in,out] range Input range, updated to LIMITED if either parameter is invalid.
+ * @return Coefficients for the validated pair.
+ */
+static const EPIC_YuvCoefficients *EPIC_GetYuvCoefficients(uint8_t color_space, uint8_t *range)
+{
+    if ((color_space > EPIC_YUV_CS_BT2020) || (*range > EPIC_YUV_RANGE_FULL))
+    {
+        color_space = EPIC_YUV_CS_BT601;
+        *range = EPIC_YUV_RANGE_LIMITED;
+    }
+
+    return &s_epic_yuv_coefficients[color_space][*range];
+}
+#endif /* EPIC_SUPPORT_YUV || EPIC_SUPPORT_JPEGD */
+
+#ifdef EPIC_SUPPORT_YUV
+/**
+ * @brief Configure native YUV conversion without changing the format or enabling the engine.
+ * @param epic EPIC register instance.
+ * @param color_space Input color space.
+ * @param range Input quantization range.
+ * @return None.
+ */
+static void EPIC_ConfigYuvColor(EPIC_TypeDef *epic, uint8_t color_space, uint8_t range)
+{
+    const EPIC_YuvCoefficients *coeff = EPIC_GetYuvCoefficients(color_space, &range);
+
+    epic->COEF0 = MAKE_REG_VAL(coeff->fub, EPIC_COEF0_FUB_Msk, EPIC_COEF0_FUB_Pos)
+                  | MAKE_REG_VAL(coeff->fug, EPIC_COEF0_FUG_Msk, EPIC_COEF0_FUG_Pos)
+                  | MAKE_REG_VAL(coeff->fy, EPIC_COEF0_FY_Msk, EPIC_COEF0_FY_Pos);
+    epic->COEF1 = MAKE_REG_VAL(coeff->fvg, EPIC_COEF1_FVG_Msk, EPIC_COEF1_FVG_Pos)
+                  | MAKE_REG_VAL(coeff->fvr, EPIC_COEF1_FVR_Msk, EPIC_COEF1_FVR_Pos);
+    MODIFY_REG(epic->YUV_ENG_CFG0, EPIC_YUV_ENG_CFG0_RANGE_SEL_Msk,
+               MAKE_REG_VAL(range, EPIC_YUV_ENG_CFG0_RANGE_SEL_Msk, EPIC_YUV_ENG_CFG0_RANGE_SEL_Pos));
+}
+#endif /* EPIC_SUPPORT_YUV */
+
+#ifdef EPIC_SUPPORT_JPEGD
+/**
+ * @brief Configure JPEG YUV conversion without enabling the engine.
+ * @param epic EPIC register instance.
+ * @param color_space Input color space.
+ * @param range Input quantization range.
+ * @return None.
+ */
+static void EPIC_ConfigJpegColor(EPIC_TypeDef *epic, uint8_t color_space, uint8_t range)
+{
+    const EPIC_YuvCoefficients *coeff = EPIC_GetYuvCoefficients(color_space, &range);
+
+    epic->JPEG_ENG_CFG0 = MAKE_REG_VAL(coeff->fub, EPIC_JPEG_ENG_CFG0_FUB_Msk, EPIC_JPEG_ENG_CFG0_FUB_Pos)
+                         | MAKE_REG_VAL(coeff->fug, EPIC_JPEG_ENG_CFG0_FUG_Msk, EPIC_JPEG_ENG_CFG0_FUG_Pos)
+                         | MAKE_REG_VAL(coeff->fy, EPIC_JPEG_ENG_CFG0_FY_Msk, EPIC_JPEG_ENG_CFG0_FY_Pos)
+                         | MAKE_REG_VAL(range, EPIC_JPEG_ENG_CFG0_RANGE_SEL_Msk, EPIC_JPEG_ENG_CFG0_RANGE_SEL_Pos);
+    epic->JPEG_ENG_CFG1 = MAKE_REG_VAL(coeff->fvg, EPIC_JPEG_ENG_CFG1_FVG_Msk, EPIC_JPEG_ENG_CFG1_FVG_Pos)
+                         | MAKE_REG_VAL(coeff->fvr, EPIC_JPEG_ENG_CFG1_FVR_Msk, EPIC_JPEG_ENG_CFG1_FVR_Pos);
+}
+#endif /* EPIC_SUPPORT_JPEGD */
+
 #if defined(EPIC_SUPPORT_YUV)
 /**
  * @brief config yuv engine, use layer.total_width as YUV image width
@@ -1530,6 +1641,8 @@ static HAL_StatusTypeDef EPIC_Apply_YUV_on_layer(EPIC_HandleTypeDef *hepic,
         HAL_ASSERT(0);
         return HAL_ERROR;
     }
+
+    EPIC_ConfigYuvColor(epic, config->yuv_color_space, config->yuv_range);
 
     MODIFY_REG(epic->COENG_CFG, EPIC_COENG_CFG_YUV_CH_SEL_Msk,
                MAKE_REG_VAL(LayerIdx2CH(layer_idx), EPIC_COENG_CFG_YUV_CH_SEL_Msk, EPIC_COENG_CFG_YUV_CH_SEL_Pos));
@@ -1613,6 +1726,10 @@ static HAL_StatusTypeDef EPIC_Overwrite_L8Table(EPIC_HandleTypeDef *hepic, uint3
         RETURN_ERROR(hepic, HAL_ERROR);
     }
     if (LTab_Cnt > EPIC_MAX_LOOKUP_TABLE_CNT) LTab_Cnt = EPIC_MAX_LOOKUP_TABLE_CNT;
+#if defined(BF0_ACPU)
+    // ACPU can not access CBUS memory on 58x/57x, so it must be converted to SBUS address first
+    pLTab = (uint8_t *)HCPU_MPI_SBUS_ADDR((uint32_t)pLTab);
+#endif
     if (hepic->RamInstance_used)
     {
         hepic->RamLTab[tab_id] = pLTab;
@@ -1757,8 +1874,10 @@ static void EPIC_EnableVideoLayerCoengEzip(EPIC_TypeDef *epic,
 
 #ifdef EPIC_SUPPORT_JPEGD
 static void EPIC_EnableCoengJpeg(EPIC_TypeDef *epic,
-                                 EPIC_LAYER_IDX layer_idx)
+                                 EPIC_LAYER_IDX layer_idx,
+                                 uint8_t color_space, uint8_t range)
 {
+    EPIC_ConfigJpegColor(epic, color_space, range);
     MODIFY_REG(epic->COENG_CFG, EPIC_COENG_CFG_JPEG_CH_SEL_Msk,
                MAKE_REG_VAL(LayerIdx2CH(layer_idx), EPIC_COENG_CFG_JPEG_CH_SEL_Msk, EPIC_COENG_CFG_JPEG_CH_SEL_Pos));
     epic->COENG_CFG |= EPIC_COENG_CFG_JPEG_EN;
@@ -1935,7 +2054,7 @@ static HAL_StatusTypeDef EPIC_ConfigLayer(EPIC_HandleTypeDef *hepic, EPIC_LAYER_
 #ifdef EPIC_SUPPORT_JPEGD
     if (IS_JPEG_COLOR_MODE(config->color_mode))
     {
-        EPIC_EnableCoengJpeg(epic, layer_idx);
+        EPIC_EnableCoengJpeg(epic, layer_idx, config->yuv_color_space, config->yuv_range);
     }
 #endif /* EPIC_SUPPORT_JPEGD */
 
@@ -3084,7 +3203,7 @@ static HAL_StatusTypeDef EPIC_ConfigVideoLayer(EPIC_HandleTypeDef *epic_handle,
 #ifdef EPIC_SUPPORT_JPEGD
         if (IS_JPEG_COLOR_MODE(config->color_mode))
         {
-            EPIC_EnableCoengJpeg(epic, layer_idx);
+            EPIC_EnableCoengJpeg(epic, layer_idx, config->yuv_color_space, config->yuv_range);
         }
 #endif /* EPIC_SUPPORT_JPEGD */
 
@@ -3979,6 +4098,15 @@ static HAL_StatusTypeDef EPIC_ConfigMatrixTransLayer(EPIC_HandleTypeDef *hepic,
     uint32_t layer_color_format;
     int16_t layer_x_offset = config->x_offset;
     int16_t layer_y_offset = config->y_offset;
+    uint8_t matrix_format_supported = (EPIC_COLOR_RGB565 == config->color_mode)
+                                      || (EPIC_COLOR_RGB888 == config->color_mode)
+                                      || (EPIC_COLOR_ARGB8888 == config->color_mode)
+                                      || (EPIC_COLOR_ARGB8565 == config->color_mode);
+
+    if (!matrix_format_supported)
+    {
+        RETURN_ERROR(hepic, HAL_ERROR);
+    }
 
 
     //Check overflow
@@ -4032,32 +4160,7 @@ static HAL_StatusTypeDef EPIC_ConfigMatrixTransLayer(EPIC_HandleTypeDef *hepic,
     }
     layer_x->CFG |= MAKE_REG_VAL(alpha, EPIC_L0_CFG_ALPHA_Msk, EPIC_L0_CFG_ALPHA_Pos);
 
-#ifdef HAL_EZIP_MODULE_ENABLED
-    if (IS_EZIP_COLOR_MODE(config->color_mode))
-    {
-        RETURN_ERROR(hepic, HAL_ERROR);
-    }
-#endif /* HAL_EZIP_MODULE_ENABLED */
-
-#if defined(EPIC_SUPPORT_YUV)
-    if (IS_YUV_COLOR_MODE(config->color_mode))
-    {
-        RETURN_ERROR(hepic, HAL_ERROR);
-    }
-#endif /* SF32LB56X */
-
-#ifdef EPIC_SUPPORT_JPEGD
-    if (IS_JPEG_COLOR_MODE(config->color_mode))
-    {
-        RETURN_ERROR(hepic, HAL_ERROR);
-    }
-#endif /* EPIC_SUPPORT_JPEGD */
-
-    if (IS_Ax_COLOR_MODE(config->color_mode))
-    {
-        RETURN_ERROR(hepic, HAL_ERROR);
-    }
-    else if (config->color_en)
+    if (config->color_en)
     {
         layer_x->CFG |= EPIC_L0_CFG_FILTER_EN;
         layer_x->FILTER = MAKE_REG_VAL(0x0, EPIC_L0_FILTER_FILTER_MASK_Msk, EPIC_L0_FILTER_FILTER_MASK_Pos)
@@ -4451,14 +4554,6 @@ static void EPIC_InitRamInstance(EPIC_HandleTypeDef *hepic)
     if (hepic->RamInstance)
     {
         memset(hepic->RamInstance, 0, sizeof(EPIC_TypeDef));
-#ifdef EPIC_SUPPORT_YUV
-        hepic->RamInstance->COEF0 = 0x12A19204;
-        hepic->RamInstance->COEF1 = 0x000664D0;
-#endif /* EPIC_SUPPORT_YUV */
-#ifdef EPIC_SUPPORT_JPEGD
-        hepic->RamInstance->JPEG_ENG_CFG0 = 0x12A19204;
-        hepic->RamInstance->JPEG_ENG_CFG1 = 0x000664D0;
-#endif /* EPIC_SUPPORT_JPEGD */
 #ifdef EPIC_SUPPORT_GREYSCALE
         hepic->RamInstance->GREY_CONV = 0x07496532;
 #endif /* EPIC_SUPPORT_GREYSCALE */
@@ -4575,11 +4670,11 @@ HAL_StatusTypeDef HAL_EPIC_Init(EPIC_HandleTypeDef *epic)
 }
 
 /**
-* @brief  Init an epic rotate cfg struct to default vaules
-*
-* @param[layer]  EPIC layer
-* @retval None
-*/
+ * @brief  Init an epic rotate cfg struct to default vaules
+ *
+ * @param[layer]  EPIC layer
+ * @retval None
+ */
 void HAL_EPIC_RotDataInit(EPIC_TransformCfgTypeDef *rot_cfg)
 {
     HAL_ASSERT(NULL != rot_cfg);
@@ -5049,22 +5144,22 @@ HAL_StatusTypeDef HAL_EPIC_Rotate(EPIC_HandleTypeDef *epic, EPIC_TransformCfgTyp
 
 
 /**
-* @brief  Rotate and scale fg based on the image center, blend with bg and output to dst in interrupt mode
-*
-* @param  epic EPIC instance
-* @param  rot_cfg rotation configuration
-* @param  scale scale factor*EPIC_INPUT_SCALE_NONE, EPIC_INPUT_SCALE_NONE means no scaling,
-   < EPIC_INPUT_SCALE_NONE means scaling up, > EPIC_INPUT_SCALE_NONE means scaling down
-* @param  fg configuration of foreground layer that's to be rotated
-* @param  bg background layer configuration
-* @param  dst output layer configuration
-* @param  alpha alpha value
-*
-* @retval HAL status
-*
-* @note fields in fg, bg and dst would be modified
-*
-*/
+ * @brief  Rotate and scale fg based on the image center, blend with bg and output to dst in interrupt mode
+ *
+ * @param  epic EPIC instance
+ * @param  rot_cfg rotation configuration
+ * @param  scale scale factor*EPIC_INPUT_SCALE_NONE, EPIC_INPUT_SCALE_NONE means no scaling,
+    < EPIC_INPUT_SCALE_NONE means scaling up, > EPIC_INPUT_SCALE_NONE means scaling down
+ * @param  fg configuration of foreground layer that's to be rotated
+ * @param  bg background layer configuration
+ * @param  dst output layer configuration
+ * @param  alpha alpha value
+ *
+ * @retval HAL status
+ *
+ * @note fields in fg, bg and dst would be modified
+ *
+ */
 HAL_StatusTypeDef HAL_EPIC_Rotate_IT(EPIC_HandleTypeDef *epic, EPIC_TransformCfgTypeDef *rot_cfg,
                                      EPIC_BlendingDataType *fg, EPIC_BlendingDataType *bg,
                                      EPIC_BlendingDataType *dst, uint8_t alpha)
@@ -5149,11 +5244,11 @@ HAL_StatusTypeDef HAL_EPIC_Rotate_IT(EPIC_HandleTypeDef *epic, EPIC_TransformCfg
 
 
 /**
-* @brief  Init an epic fill cfg struct to default vaules
-*
-* @param[layer]  EPIC layer
-* @retval None
-*/
+ * @brief  Init an epic fill cfg struct to default vaules
+ *
+ * @param[layer]  EPIC layer
+ * @retval None
+ */
 void HAL_EPIC_FillDataInit(EPIC_FillingCfgTypeDef *param)
 {
     HAL_ASSERT(NULL != param);
@@ -5380,11 +5475,11 @@ __EXIT:
 
 
 /**
-* @brief  Init an epic fill grad cfg struct to default vaules
-*
-* @param[layer]  EPIC layer
-* @retval None
-*/
+ * @brief  Init an epic fill grad cfg struct to default vaules
+ *
+ * @param[layer]  EPIC layer
+ * @retval None
+ */
 void HAL_EPIC_FillGradDataInit(EPIC_GradCfgTypeDef *param)
 {
     HAL_ASSERT(NULL != param);
@@ -5978,6 +6073,7 @@ HAL_StatusTypeDef HAL_EPIC_BlendFastStart_IT(EPIC_HandleTypeDef *hepic, EPIC_Han
 
     hepic->api_type = hepic_s->api_type;
     hepic->api_cfg = hepic_s->api_cfg;
+    hepic->coeng_state = hepic_s->coeng_state;
     hepic->RamInstance_used = 1;
 #ifdef EPIC_SUPPORT_L8
     hepic->RamLTabSize[0] = hepic_s->RamLTabSize[0];
@@ -7025,13 +7121,13 @@ __EXIT:
 #endif /* HAL_EPIC_MODULE_ENABLED */
 
 /**
-  * @} EPIC
-  */
+ * @} EPIC
+ */
 
 /**
-  * @} BF0_HAL_Driver
-  */
+ * @} BF0_HAL_Driver
+ */
 
 /**
-  * @}
-  */
+ * @}
+ */

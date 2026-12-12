@@ -1,8 +1,25 @@
-[bug|new|opt|chore][module_name] one line description, e.g. what problem does it fix or what feature does it add
+# Conventional Commits: <type>(<scope>): <subject>
+#
+#   type    feat | fix | docs | style | refactor | perf | test | build | ci | chore | revert
+#   scope   changed module, "/" for nesting, e.g. drv/usb, example/rt_device/uart
+#   subject one line, imperative, lowercase, no trailing period
+#
+# Body (optional): why the change is needed and how it works, wrapped at 72 columns.
+# Lead with the point: the problem when the body reports one, otherwise the decision;
+# name a file or function only when the reader needs it to follow that. A body that
+# tours the diff adds nothing to it.
+# Put the problem paragraph before the resolution paragraph, in separate paragraphs; each must be
+# identifiable from its first sentence without a `Problem:`/`Resolution:` prefix.
+# One logical change per commit: unrelated areas go in separate commits so each can be reverted on
+# its own; areas moved for one reason stay together when a single scope names their sub-system.
+# What the scope cannot name is a second commit.
+# Breaking change: write type(scope)!: ... and add a "BREAKING CHANGE: ..." footer.
+# ---------------------------------------------------------------------------
 
-redmine: #id, REDMINE-id
+<type>(<scope>): short imperative summary
+
+# Explain why the change is needed.
+#
+# Then what the change does about it.
 
 ext-redmine: #id, REDMINE-id
-
-[Description in detail]
-Describe the change in more detail, e.g. how is the problem fixed, why do you make the modification in this way, explain the feature in more details

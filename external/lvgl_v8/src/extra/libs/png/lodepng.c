@@ -73,7 +73,7 @@ from here.*/
 #ifdef SOLUTION
 #include "app_mem.h"
 #define lodepng_malloc(size) app_cache_alloc(size, CACHE_PSRAM)
-#define lodepng_realloc(ptr, new_size) app_cache_realloc(ptr, new_size, CACHE_PSRAM)
+#define lodepng_realloc(ptr, new_size) app_cache_realloc_ex(ptr, new_size, CACHE_PSRAM)
 #define lodepng_free(ptr) app_cache_free(ptr)
 #elif defined(LODEPNG_COMPILE_ALLOCATORS)
 static void* lodepng_malloc(size_t size) {

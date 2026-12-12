@@ -6,8 +6,6 @@ SIFLI_SDK = os.getenv('SIFLI_SDK')
 
 # get current directory
 cwd = GetCurrentDir()
-nmsis_config = SIFLI_SDK+'external/NMSIS'
-nmsis_core = SIFLI_SDK+'external/NMSIS/Core/Include'
 
 try:
     if rtconfig.CORE=='LCPU':
@@ -31,7 +29,7 @@ except:
 src=['bf0_pin_const.c']
 src += ['lcpu_config_type.c']
 src += ['pmu_ldo_update.c']
-if GetDepend(['BF0_HCPU']) and not GetDepend(['CFG_BOOTLOADER']):
+if GetDepend(['BF0_HCPU']) and not GetDepend(['CFG_BOOTLOADER']) and not GetDepend(['SOC_QEMU']):
     src += ['lcpu_patch.c']
     src += ['bf0_lcpu_init.c']
     src += ['bt_rf_cw_config.c']
@@ -40,6 +38,7 @@ if GetDepend(['BF0_HCPU']) and not GetDepend(['CFG_BOOTLOADER']):
         src += ['bt_rf_fulcal.c']
     if not GetDepend(['CFG_FACTORY_DEBUG']):
         src += ['bt_rf_test.c']
+        src += ['bt_afh_test.c']
     # TODO: need to enanble after ble_rf_fulcal_ad9364 is available
     if GetDepend(['FPGA']):
         src += ['ble_rf_fulcal_ad9364.c']
@@ -51,22 +50,24 @@ CPPDEFINES=['SF32LB57X']
 path = [cwd, cwd+'/../Include']
 
 if GetDepend(['BF0_LCPU']):
-    ASFLAGS += ' -I'+SIFLI_SDK+'/external/NMSIS/Core/Include '
-    if rtconfig.PLATFORM == 'gcc':
-        src += ['Templates/system_bf0_ap_rv.c']
-        #if GetDepend(['ROM_ATTR']):
-        src += ['Templates/gcc/startup_bf0_lcpu_rom.s']
-        CPPDEFINES += ['RTOS_RTTHREAD']
-        path += [nmsis_config, nmsis_core]
-    elif rtconfig.PLATFORM == 'armcc':
+    if not GetDepend(['SOC_QEMU']):
         src += ['Templates/system_bf0_ap.c']
+    if  rtconfig.PLATFORM != 'gcc':
+        ASFLAGS = ' --cpreproc'
+    if rtconfig.PLATFORM == 'gcc':
+        if GetDepend(['ROM_ATTR']):
+            src += ['Templates/gcc/startup_bf0_lcpu_rom.S']
+        else:
+            src += ['Templates/gcc/startup_bf0_lcpu.S']
+    elif rtconfig.PLATFORM == 'armcc':
         if GetDepend(['ROM_ATTR']):
             src += ['Templates/arm/startup_bf0_lcpu_rom.S']
         else:
             src += ['Templates/arm/startup_bf0_lcpu.S']
-        path = path + [os.path.join(SIFLI_SDK, 'external/CMSIS/Include')]
+    path = path + [os.path.join(SIFLI_SDK, 'external/CMSIS/Include')]
 elif GetDepend(['BF0_HCPU']):
-    src += ['Templates/system_bf0_ap.c']
+    if not GetDepend(['SOC_QEMU']):
+        src += ['Templates/system_bf0_ap.c']
     if  rtconfig.PLATFORM != 'gcc':
         ASFLAGS = ' --cpreproc'
     if rtconfig.PLATFORM == 'gcc':

@@ -143,4 +143,75 @@ struct fhcustmsg_sta_cfg_cfm
     struct sta_info sta_info[8];
 };
 
+// SN (serial number) written to the WiFi chip's user-data flash sector.
+// SN_LEN must match the firmware side (aic8800-sdk wifi/hostif/fhostif_cmd.h).
+#ifndef SN_LEN
+    #define SN_LEN      32
+#endif
+struct fhcustmsg_set_sn_req
+{
+    uint8_t sn[SN_LEN];
+};
+
+struct fhcustmsg_set_sn_cfm
+{
+    int8_t status;
+};
+
+// Read SN: the REQ carries no payload; the CFM returns the SN that the WiFi chip
+// read back from its user-data flash sector.
+struct fhcustmsg_get_sn_cfm
+{
+    int8_t status;
+    uint8_t sn[SN_LEN];
+};
+
+// P2P (WiFi Direct) message structures
+
+struct fhcustmsg_start_p2p_req
+{
+    uint8_t band;                      // 0: 2.4G, 1: 5G
+    uint8_t ssid[AP_SSID_BUF_MAX];     // P2P GO SSID (e.g. "DIRECT-xx")
+    uint8_t pw[AP_PSWD_BUF_MAX];       // P2P GO passphrase
+};
+
+// P2P status indication (matches firmware's struct custom_msg_ap_status_cfm format)
+struct fhcustmsg_p2p_status_ind
+{
+    uint8_t  status;                   // 0: P2P GO stopped, 1: P2P GO started
+    uint32_t ip;                       // P2P GO IP address
+    uint32_t gw;                       // Gateway (same as IP in P2P GO mode)
+    uint32_t mask;                     // Subnet mask
+};
+
+// AP/P2P GO client association indication (matches firmware's struct custom_msg_ap_assoc_sta_ind)
+struct fhcustmsg_ap_assoc_sta_ind
+{
+    uint8_t sta_addr[6];               // Client MAC address
+};
+
+// AP status (matches firmware's enum AP_STATUS)
+enum AP_STATUS
+{
+    AIC_AP_START,                      // AIC AP is START
+    AIC_AP_CLOSE,                      // AIC AP is CLOSE
+};
+
+// softap start request (matches firmware's struct custom_msg_start_ap_req)
+struct fhcustmsg_start_ap_req
+{
+    uint8_t band;                      // 0: 2.4G, 1: 5G
+    uint8_t ssid[AP_SSID_BUF_MAX];
+    uint8_t pw[AP_PSWD_BUF_MAX];
+};
+
+// softap start indication (matches firmware's struct custom_msg_ap_status_cfm)
+struct fhcustmsg_ap_status_ind
+{
+    uint8_t  status;                   // AP_STATUS: AIC_AP_START / AIC_AP_CLOSE
+    uint32_t ip;                       // AP IP address
+    uint32_t gw;                       // Gateway (same as IP in softap mode)
+    uint32_t mask;                     // Subnet mask
+};
+
 #endif /* _AIC_RWNX_MAIN_H_ */

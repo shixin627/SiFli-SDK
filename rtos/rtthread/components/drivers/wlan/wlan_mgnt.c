@@ -18,14 +18,19 @@
 
 #define DBG_TAG "WLAN.mgnt"
 #ifdef RT_WLAN_MGNT_DEBUG
-#define DBG_LVL DBG_LOG
+    #define DBG_LVL DBG_LOG
 #else
-#define DBG_LVL DBG_INFO
+    #define DBG_LVL DBG_INFO
 #endif /* RT_WLAN_MGNT_DEBUG */
 #include <rtdbg.h>
 
+/*
+ * P2P GO management variables
+ */
+static rt_bool_t _p2p_go_active = RT_FALSE;
+
 #ifndef RT_WLAN_DEVICE
-#define RT_WLAN_DEVICE(__device) ((struct rt_wlan_device *)__device)
+    #define RT_WLAN_DEVICE(__device) ((struct rt_wlan_device *)__device)
 #endif
 
 #define RT_WLAN_LOG_D(_fmt, ...) LOG_D("L:%d "_fmt"", __LINE__, ##__VA_ARGS__)
@@ -49,12 +54,12 @@
 #define COMPLETE_UNLOCK()     (rt_mutex_release(&complete_mutex))
 
 #define TIME_STOP()    (rt_timer_stop(&reconnect_time))
-#define TIME_START()   (rt_timer_start(&reconnect_time))
+#define TIME_START()   (rt_wlan_start_reconnect_timer())
 
 #define DISCONNECT_RESPONSE_TICK    (2000)
 
 #if RT_WLAN_EBOX_NUM < 1
-#error "event box num Too little"
+    #error "event box num Too little"
 #endif
 
 struct rt_wlan_mgnt_des
@@ -115,6 +120,36 @@ static struct rt_wlan_complete_des *complete_tab[5];
 static struct rt_mutex complete_mutex;
 
 static struct rt_timer reconnect_time;
+
+static void rt_wlan_start_reconnect_timer(void)
+{
+    rt_bool_t should_start;
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    /* Disconnect events must not rearm a timer disabled by the owner. */
+    should_start = ((_sta_mgnt.flags & RT_WLAN_STATE_AUTOEN) &&
+                    !(_sta_mgnt.state & RT_WLAN_STATE_CONNECT)) ? RT_TRUE : RT_FALSE;
+    rt_hw_interrupt_enable(level);
+
+    if (!should_start)
+    {
+        return;
+    }
+
+    rt_timer_start(&reconnect_time);
+
+    /* Re-check after arming so we never hold interrupt mask across
+     * rt_timer_start() (which may resume timer_thread and schedule). */
+    level = rt_hw_interrupt_disable();
+    if (!(_sta_mgnt.flags & RT_WLAN_STATE_AUTOEN) ||
+            (_sta_mgnt.state & RT_WLAN_STATE_CONNECT))
+    {
+        rt_timer_stop(&reconnect_time);
+        rt_hw_interrupt_enable(level);
+        return;
+    }
+    rt_hw_interrupt_enable(level);
+}
 
 rt_inline int _sta_is_null(void)
 {
@@ -250,7 +285,10 @@ static rt_err_t rt_wlan_scan_result_cache(struct rt_wlan_info *info, int timeout
         insert = scan_result.num;
 
     if (scan_result.num >= RT_WLAN_SCAN_CACHE_NUM)
+    {
+        rt_mutex_release(&scan_result_mutex);
         return RT_EOK;
+    }
 
     /* malloc memory */
     ptable = rt_malloc(sizeof(struct rt_wlan_info) * (scan_result.num + 1));
@@ -603,6 +641,11 @@ static void rt_wlan_event_dispatch(struct rt_wlan_device *device, rt_wlan_dev_ev
         user_event = RT_WLAN_EVT_SCAN_DONE;
         break;
     }
+    case RT_WLAN_DEV_EVT_P2P_GO_START:
+    case RT_WLAN_DEV_EVT_P2P_GO_START_FAIL:
+    case RT_WLAN_DEV_EVT_P2P_GO_STOP:
+        /* P2P has its own completion wait; do not mutate STA state or notify STA users. */
+        break;
     default :
     {
         RT_WLAN_LOG_D("event: UNKNOWN");
@@ -647,7 +690,6 @@ static struct rt_wlan_complete_des *rt_wlan_complete_create(const char *name)
     if (complete == RT_NULL)
     {
         RT_WLAN_LOG_E("complete event create failed");
-        MGNT_UNLOCK();
         return complete;
     }
     rt_event_init(&complete->complete, name, RT_IPC_FLAG_FIFO);
@@ -1208,6 +1250,68 @@ rt_err_t rt_wlan_get_mac(rt_uint8_t mac[6])
     return err;
 }
 
+rt_err_t rt_wlan_set_sn(const rt_uint8_t *sn, rt_uint8_t sn_len)
+{
+    rt_err_t err = RT_EOK;
+    struct rt_wlan_device *wlan_dev = RT_NULL;
+
+    if (sn == RT_NULL || sn_len == 0 || sn_len > RT_WLAN_SN_MAX_LENGTH)
+    {
+        RT_WLAN_LOG_E("set SN param invalid, len=%d", sn_len);
+        return -RT_ERROR;
+    }
+    RT_WLAN_LOG_D("%s is run len: %d", __FUNCTION__, sn_len);
+
+    MGNT_LOCK();
+    /* SN is role independent: prefer the STA device, fall back to the AP one */
+    wlan_dev = (STA_DEVICE() != RT_NULL) ? STA_DEVICE() : AP_DEVICE();
+    if (wlan_dev == RT_NULL)
+    {
+        MGNT_UNLOCK();
+        return -RT_EIO;
+    }
+    err = rt_wlan_dev_set_sn(wlan_dev, sn, sn_len);
+    if (err != RT_EOK)
+    {
+        RT_WLAN_LOG_E("set device SN fail");
+        MGNT_UNLOCK();
+        return err;
+    }
+    MGNT_UNLOCK();
+    return err;
+}
+
+rt_err_t rt_wlan_get_sn(rt_uint8_t *sn, rt_uint8_t *sn_len)
+{
+    rt_err_t err = RT_EOK;
+    struct rt_wlan_device *wlan_dev = RT_NULL;
+
+    if (sn == RT_NULL || sn_len == RT_NULL || *sn_len == 0)
+    {
+        RT_WLAN_LOG_E("get SN param invalid");
+        return -RT_ERROR;
+    }
+
+    MGNT_LOCK();
+    /* SN is role independent: prefer the STA device, fall back to the AP one */
+    wlan_dev = (STA_DEVICE() != RT_NULL) ? STA_DEVICE() : AP_DEVICE();
+    if (wlan_dev == RT_NULL)
+    {
+        MGNT_UNLOCK();
+        return -RT_EIO;
+    }
+    err = rt_wlan_dev_get_sn(wlan_dev, sn, sn_len);
+    if (err != RT_EOK)
+    {
+        RT_WLAN_LOG_E("get device SN fail");
+        MGNT_UNLOCK();
+        return err;
+    }
+    RT_WLAN_LOG_D("%s is run len: %d", __FUNCTION__, *sn_len);
+    MGNT_UNLOCK();
+    return err;
+}
+
 rt_err_t rt_wlan_get_info(struct rt_wlan_info *info)
 {
     if (_sta_is_null())
@@ -1561,10 +1665,12 @@ void rt_wlan_config_autoreconnect(rt_bool_t enable)
     if (enable)
     {
         _sta_mgnt.flags |= RT_WLAN_STATE_AUTOEN;
+        TIME_START();
     }
     else
     {
         _sta_mgnt.flags &= ~RT_WLAN_STATE_AUTOEN;
+        TIME_STOP();
     }
     MGNT_UNLOCK();
 }
@@ -1576,6 +1682,21 @@ rt_bool_t rt_wlan_get_autoreconnect_mode(void)
     enable = _sta_mgnt.flags & RT_WLAN_STATE_AUTOEN ? 1 : 0;
     RT_WLAN_LOG_D("%s is run enable:%d", __FUNCTION__, enable);
     return enable;
+}
+
+/* Clear the cached scan results. The caller must already hold MGNT_LOCK. */
+static void _rt_wlan_scan_result_clean(void)
+{
+    SRESULT_LOCK();
+
+    /* If there is data */
+    if (scan_result.num)
+    {
+        scan_result.num = 0;
+        rt_free(scan_result.info);
+        scan_result.info = RT_NULL;
+    }
+    SRESULT_UNLOCK();
 }
 
 /* Call the underlying scan function, which is asynchronous.
@@ -1591,6 +1712,9 @@ rt_err_t rt_wlan_scan(void)
     RT_WLAN_LOG_D("%s is run", __FUNCTION__);
 
     MGNT_LOCK();
+    /* Clear the cache and start the scan in the same critical section, so that
+     * a concurrent scan cannot fill the cache in between. */
+    _rt_wlan_scan_result_clean();
     err = rt_wlan_dev_scan(STA_DEVICE(), RT_NULL);
     MGNT_UNLOCK();
     return err;
@@ -1610,6 +1734,7 @@ struct rt_wlan_scan_result *rt_wlan_scan_sync(void)
 struct rt_wlan_scan_result *rt_wlan_scan_with_info(struct rt_wlan_info *info)
 {
     rt_err_t err = RT_EOK;
+    struct rt_wlan_info info_bak;
     struct rt_wlan_complete_des *complete;
     rt_uint32_t set = 0, recved = 0;
 
@@ -1624,8 +1749,20 @@ struct rt_wlan_scan_result *rt_wlan_scan_with_info(struct rt_wlan_info *info)
         return RT_NULL;
     }
 
+    /* The filter may point into scan_result, which is freed by the clean below,
+     * so keep a local copy under the cache lock. */
+    if (info != RT_NULL)
+    {
+        SRESULT_LOCK();
+        info_bak = *info;
+        SRESULT_UNLOCK();
+        info = &info_bak;
+    }
+
     /* Create an event that needs to wait. */
     MGNT_LOCK();
+    /* Clear the scan cache of last time, so that only fresh results are reported */
+    _rt_wlan_scan_result_clean();
     complete = rt_wlan_complete_create("scan");
     if (complete == RT_NULL)
     {
@@ -1692,16 +1829,7 @@ struct rt_wlan_scan_result *rt_wlan_scan_get_result(void)
 void rt_wlan_scan_result_clean(void)
 {
     MGNT_LOCK();
-    SRESULT_LOCK();
-
-    /* If there is data */
-    if (scan_result.num)
-    {
-        scan_result.num = 0;
-        rt_free(scan_result.info);
-        scan_result.info = RT_NULL;
-    }
-    SRESULT_UNLOCK();
+    _rt_wlan_scan_result_clean();
     MGNT_UNLOCK();
 }
 
@@ -1880,9 +2008,168 @@ int rt_wlan_init(void)
         rt_mutex_init(&sta_info_mutex, "sta", RT_IPC_FLAG_FIFO);
         rt_mutex_init(&complete_mutex, "complete", RT_IPC_FLAG_FIFO);
         rt_timer_init(&reconnect_time, "wifi_tim", rt_wlan_cyclic_check, RT_NULL, DISCONNECT_RESPONSE_TICK, RT_TIMER_FLAG_PERIODIC | RT_TIMER_FLAG_SOFT_TIMER);
-        rt_timer_start(&reconnect_time);
+        /* Autoreconnect is disabled until explicitly enabled. */
         _init_flag = 1;
     }
     return 0;
 }
 INIT_PREV_EXPORT(rt_wlan_init);
+
+
+/*
+ * P2P GO start implementation
+ */
+rt_err_t rt_wlan_p2p_go_start(const char *ssid, const char *password)
+{
+    rt_err_t err = RT_EOK;
+    int ssid_len = 0;
+    struct rt_wlan_info info;
+    struct rt_wlan_complete_des *complete;
+    rt_uint32_t set, recved = 0;
+
+    if (!ssid || !password)
+    {
+        return RT_ERROR;
+    }
+
+    ssid_len = rt_strlen(ssid);
+    if (ssid_len == 0 || ssid_len > RT_WLAN_SSID_MAX_LENGTH)
+    {
+        return RT_ERROR;
+    }
+
+    int password_len = rt_strlen(password);
+    if (password_len < 8 || password_len >= RT_WLAN_PASSWORD_MAX_LENGTH)
+    {
+        return RT_ERROR;
+    }
+
+    if (_ap_is_null())
+    {
+        return RT_ERROR;
+    }
+
+    rt_memset(&info, 0, sizeof(struct rt_wlan_info));
+    rt_memcpy(info.ssid.val, ssid, ssid_len);
+    info.ssid.len = ssid_len;
+    info.security = SECURITY_WPA2_AES_PSK;
+    info.channel = 6; /* Default channel */
+
+    /* Check and set P2P GO active flag under lock to prevent TOCTOU race */
+    MGNT_LOCK();
+    if (_p2p_go_active)
+    {
+        MGNT_UNLOCK();
+        return RT_EOK;
+    }
+    _p2p_go_active = RT_TRUE;
+
+    /* create event wait complete */
+    complete = rt_wlan_complete_create("p2p_go_start");
+    if (complete == RT_NULL)
+    {
+        _p2p_go_active = RT_FALSE;
+        MGNT_UNLOCK();
+        return RT_ENOMEM;
+    }
+
+    /* start P2P GO using device interface */
+    err = rt_wlan_dev_p2p_go_start(AP_DEVICE(), &info, password, password_len);
+    if (err != RT_EOK)
+    {
+        rt_wlan_complete_delete(complete);
+        _p2p_go_active = RT_FALSE;
+        MGNT_UNLOCK();
+        return err;
+    }
+    MGNT_UNLOCK();
+
+    /* New P2P-specific events avoid changing global STA connection state. Keep the
+     * legacy events in the wait mask for drivers that still use the old contract. */
+    set = 1 << RT_WLAN_DEV_EVT_P2P_GO_START;
+    set |= 1 << RT_WLAN_DEV_EVT_P2P_GO_START_FAIL;
+    set |= 1 << RT_WLAN_DEV_EVT_CONNECT;
+    set |= 1 << RT_WLAN_DEV_EVT_CONNECT_FAIL;
+    err = rt_wlan_complete_wait(complete, set, RT_WLAN_START_AP_WAIT_MS, &recved);
+    rt_wlan_complete_delete(complete);
+
+    if (err == RT_EOK && (recved & ((1 << RT_WLAN_DEV_EVT_P2P_GO_START_FAIL) |
+                                    (1 << RT_WLAN_DEV_EVT_CONNECT_FAIL))))
+        err = -RT_ERROR;
+
+    if (err != RT_EOK)
+    {
+        MGNT_LOCK();
+        _p2p_go_active = RT_FALSE;
+        MGNT_UNLOCK();
+    }
+
+    return err;
+}
+
+/*
+ * P2P GO stop implementation
+ */
+rt_err_t rt_wlan_p2p_go_stop(void)
+{
+    rt_err_t err = RT_EOK;
+    struct rt_wlan_complete_des *complete;
+    rt_uint32_t set, recved = 0;
+
+    if (_ap_is_null())
+    {
+        return RT_ERROR;
+    }
+
+    MGNT_LOCK();
+    if (!_p2p_go_active)
+    {
+        MGNT_UNLOCK();
+        return RT_EOK;
+    }
+    _p2p_go_active = RT_FALSE;
+
+    /* create event wait complete */
+    complete = rt_wlan_complete_create("p2p_go_stop");
+    if (complete == RT_NULL)
+    {
+        _p2p_go_active = RT_TRUE;
+        MGNT_UNLOCK();
+        return RT_ENOMEM;
+    }
+
+    /* stop P2P GO using device interface */
+    err = rt_wlan_dev_p2p_go_stop(AP_DEVICE());
+    if (err != RT_EOK)
+    {
+        rt_wlan_complete_delete(complete);
+        _p2p_go_active = RT_TRUE;
+        MGNT_UNLOCK();
+        return err;
+    }
+
+
+    /* Keep legacy DISCONNECT for existing drivers; AIC uses the P2P-only event. */
+    set = 1 << RT_WLAN_DEV_EVT_P2P_GO_STOP;
+    set |= 1 << RT_WLAN_DEV_EVT_DISCONNECT;
+    err = rt_wlan_complete_wait(complete, set, RT_WLAN_START_AP_WAIT_MS, &recved);
+    rt_wlan_complete_delete(complete);
+
+    if (err != RT_EOK)
+    {
+        _p2p_go_active = RT_TRUE;
+        MGNT_UNLOCK();
+        return err;
+    }
+
+    MGNT_UNLOCK();
+    return err;
+}
+
+/*
+ * P2P GO status check
+ */
+rt_bool_t rt_wlan_p2p_go_is_active(void)
+{
+    return _p2p_go_active;
+}

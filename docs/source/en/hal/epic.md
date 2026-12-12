@@ -24,7 +24,7 @@ The HAL EPIC module provides an abstract software interface to operate the hardw
 | Rotation         | Except EZIP, JPG, YUV formats                | [0 ~ 3600], unit is 0.1 degree                         | Same as 55X                                                           | Same as 55X | Same as 55X | Same as 55X                                                             |
 | Horizontal Mirror| All color formats supported by the chip      | Supported                                               | Supported                                                             | Supported   | Supported   | Supported                                                               |
 | Vertical Mirror  | Except EZIP, JPG formats                     | Not supported                                           | Not supported                                                         | Not supported | Supported | Supported                                                               |
-| Transform Matrix | Except EZIP, JPG, YUV formats                | Not supported                                           | Not supported                                                         | Not supported | Not supported | Supported                                                           |
+| Transform Matrix | RGB565, RGB888, ARGB8888, ARGB8565           | Not supported                                           | Not supported                                                         | Not supported | Not supported | Supported                                                           |
 
 ```{note}
 - Rotation and scaling can be performed simultaneously with the same anchor point, and arbitrary anchor points are supported.
@@ -66,6 +66,9 @@ For non-55X chips, transformations can be converted to use the image center as t
 | L4                                   |   N    |   N    |   N    |   N    |   Y    |
 | JPEG                                 |   N    |   N    |   N    |   N    |   Y    |
 
+```{note}
+YUV/JPEG inputs support BT.601, BT.709 and BT.2020 color conversion with limited or full range.
+```
 
 | Output Color Format Supported        |  55X   |  58X   |  56X   |  52X   |  57X   |
 |--------------------------------------|--------|--------|--------|--------|--------|

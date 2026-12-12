@@ -9,13 +9,13 @@
 #include <stdlib.h>
 
 /** @addtogroup BF0_HAL_Driver
-  * @{
-  */
+ * @{
+ */
 
 /** @defgroup FLASH FLASH
-  * @brief FLASH HAL module driver
-  * @{
-  */
+ * @brief FLASH HAL module driver
+ * @{
+ */
 
 
 #if defined(HAL_MPI_MODULE_ENABLED)||defined(_SIFLI_DOXYGEN_)
@@ -307,7 +307,7 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_FLASH_Init(QSPI_FLASH_CTX_T *ctx, qspi_conf
                         // cover pre read command configure
                         if (spi_flash_is_support_dtr(fid, did, mtype) != 0)
                         {
-#if defined(SF32LB56X) || defined(SF32LB52X)
+#if defined(SF32LB56X) || defined(SF32LB52X) || defined(SF32LB57X)
                             HAL_NOR_DTR_CAL(hflash);
 #endif
                             HAL_NOR_CFG_DTR(hflash, 1);
@@ -339,7 +339,7 @@ __HAL_ROM_USED HAL_StatusTypeDef HAL_FLASH_Init(QSPI_FLASH_CTX_T *ctx, qspi_conf
                         // cover pre read command configure
                         if (spi_flash_is_support_dtr(fid, did, mtype) != 0)
                         {
-#if defined(SF32LB56X) || defined(SF32LB52X)
+#if defined(SF32LB56X) || defined(SF32LB52X) || defined(SF32LB57X)
                             HAL_NOR_DTR_CAL(hflash);
 #endif
                             HAL_NOR_CFG_DTR(hflash, 1);
@@ -1085,7 +1085,7 @@ __HAL_ROM_USED int HAL_NAND_WRITE_WITHOOB(FLASH_HandleTypeDef *handle, uint32_t 
         row_addr |= (1 << 12);
 
 #ifndef PSRAM_CACHE_WB
-    if (!IS_DMA_ACCROSS_1M_BOUNDARY((uint32_t)tbuf, len)) // buffer not across MB range for DMA issue
+    if (!IS_DMA_ACROSS_1M_BOUNDARY((uint32_t)tbuf, len)) // buffer not across MB range for DMA issue
     {
         ret = HAL_FLASH_DMA_START(handle, (char *)tbuf, 1, len);
         if (ret != HAL_OK)
@@ -1109,60 +1109,40 @@ __HAL_ROM_USED int HAL_NAND_WRITE_WITHOOB(FLASH_HandleTypeDef *handle, uint32_t 
     else
 #endif
     {
-        //return 0;
-        int i, cnt;
-        int remain = len;
-        int fill = remain > QSPI_FIFO_SIZE ? QSPI_FIFO_SIZE : remain;
-        cnt = 0;
-
+        int i;
         // write enable
         res = HAL_FLASH_ISSUE_CMD(handle, SPI_FLASH_CMD_WREN, 0);
         if (res != 0)
             return 0;
-        // controller fifo 64 bytes, for page write, need 32 times to cache
-        // first 64 bytes
-        // write data to fifo
-        for (i = 0; i < fill / 4; i++)
-        {
-            HAL_FLASH_WRITE_WORD(handle, *tbuf++);
-        }
 
-        // for first write in one page, use load program data
-        HAL_FLASH_WRITE_DLEN(handle, fill);
+        HAL_FLASH_WRITE_DLEN(handle, len);
         if (handle->Mode == HAL_FLASH_NOR_MODE)
-            res = HAL_FLASH_ISSUE_CMD(handle, SPI_FLASH_CMD_PLD, row_addr);
+        {
+            res = HAL_FLASH_PRE_CMD(handle, SPI_FLASH_CMD_PLD);
+            if (res == 0)
+            {
+                res = HAL_FLASH_CFG_CMD(handle, handle->ctable->cmd_cfg[SPI_FLASH_CMD_PLD].cmd, row_addr, 0);
+            }
+        }
         else
-            res = HAL_FLASH_ISSUE_CMD(handle, SPI_FLASH_CMD_QPLD, row_addr);
+        {
+            res = HAL_FLASH_PRE_CMD(handle, SPI_FLASH_CMD_QPLD);
+            if (res == 0)
+            {
+                res = HAL_FLASH_CFG_CMD(handle, handle->ctable->cmd_cfg[SPI_FLASH_CMD_QPLD].cmd, row_addr, 0);
+            }
+        }
         if (res != 0)
             return 0;
 
-        remain -= fill;
-        cnt += fill;
-        row_addr += fill;
-
-        while (remain > 0)
+        for (i = 0; i < len / 4; i++)
         {
-            fill = remain > QSPI_FIFO_SIZE ? QSPI_FIFO_SIZE : remain;
-
-            // write enable
-            res = HAL_FLASH_ISSUE_CMD(handle, SPI_FLASH_CMD_WREN, 0);
-            // write data to fifo
-            for (i = 0; i < fill / 4; i++)
-            {
-                HAL_FLASH_WRITE_WORD(handle, *tbuf++);
-            }
-
-            // use random load program data
-            HAL_FLASH_WRITE_DLEN(handle, fill);
-            if (handle->Mode == HAL_FLASH_NOR_MODE)
-                res = HAL_FLASH_ISSUE_CMD(handle, SPI_FLASH_CMD_PLDR, row_addr);
-            else
-                res = HAL_FLASH_ISSUE_CMD(handle, SPI_FLASH_CMD_QPLDR, row_addr);
-
-            remain -= fill;
-            cnt += fill;
-            row_addr += fill;
+            while (HAL_FLASH_IS_TX_FULL(handle));
+            HAL_FLASH_WRITE_WORD(handle, *tbuf++);
         }
+        while (!HAL_FLASH_IS_CMD_DONE(handle));
+        HAL_FLASH_CLR_CMD_DONE(handle);
+
     }
     // write cache data to physical memory
     // write enable
@@ -2950,6 +2930,84 @@ __HAL_ROM_USED uint8_t HAL_NOR_DTR_CAL(FLASH_HandleTypeDef *hflash)
 }
 
 #endif
+
+#ifdef SF32LB57X
+
+static int HAL_MPI_FLASH_CheckMatch(uint32_t dst, __IO uint32_t *src, uint32_t msk, uint32_t num)
+{
+    int match = 1;
+    uint32_t i;
+
+    for (i = 0; i < num; i++)
+    {
+        if ((*src & msk) != dst)
+        {
+            match = 0;
+            break;
+        }
+    }
+
+    return match;
+}
+
+__HAL_ROM_USED uint8_t HAL_NOR_DTR_CAL(FLASH_HandleTypeDef *hflash)
+{
+    uint32_t tmp, dly;
+    uint32_t find;
+
+    if (hflash == NULL)
+        return 0;
+
+    hflash->Instance->CALCR = MPI_CALCR_START;
+
+    HAL_Delay_us(0);
+    /* phase 1: search for 0 */
+    for (tmp = 0; tmp < 128; tmp++)   // DLY MAX = 127 (TODO: adjust accordingly)
+    {
+        hflash->Instance->MISCR = (tmp << MPI_MISCR_SCKDLY_Pos);
+        HAL_Delay_us(10);
+        if (HAL_MPI_FLASH_CheckMatch(0, &hflash->Instance->CALRR, MPI_CALRR_CSMP_Msk, 5))
+        {
+            break;
+        }
+    }
+
+    /* phase 2: search for 1 */
+    find = 0;
+    for (dly = tmp + 1; dly < 128; dly++)   // DLY MAX = 127 (TODO: adjust accordingly)
+    {
+        hflash->Instance->MISCR = (dly << MPI_MISCR_SCKDLY_Pos);
+        HAL_Delay_us(10);
+        if (HAL_MPI_FLASH_CheckMatch(MPI_CALRR_CSMP_Msk, &hflash->Instance->CALRR, MPI_CALRR_CSMP_Msk, 5))
+        {
+            find = 1;
+            break;
+        }
+    }
+
+    hflash->Instance->CALCR = MPI_CALCR_STOP;
+
+    if (!find)
+    {
+        /* no sampling window to calibrate the delay against */
+        HAL_ASSERT(0);
+        dly = 0;
+    }
+    else
+    {
+        /* half the width between the two edges is the half period that DTR
+           sampling is offset by */
+        dly = (dly - tmp) / 2;
+    }
+
+    /* 57X has no RXCLKINV: bit7 of ecc_en has nothing to drive and the sweep
+       only measures a delay, so keep it clear */
+    hflash->ecc_en = (uint8_t)(dly & 0x7f);
+
+    return hflash->ecc_en;
+}
+
+#endif /* SF32LB57X */
 
 #endif  // HAL_QSPI_MODULE_ENABLED
 

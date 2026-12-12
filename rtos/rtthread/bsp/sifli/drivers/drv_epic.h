@@ -13,7 +13,28 @@
 #define DRV_EPIC_TIMEOUT_MS 500
 
 #define DRV_EPIC_POLYGON_POINT_MAX 16
+#define DRV_EPIC_GRADIENT_STOP_MAX 16
 #define mono_layer_addr HPSYS_RAM1_BASE  //Any accessable address for mono layer, SRAM is better
+
+/* Arc image tiling dimensions.
+ * The image arc is rendered in horizontal/vertical tiles to limit per-block
+ * memory usage and fit within EPIC mask layer constraints. Values come from
+ * Kconfig (ARC_IMG_TILE_WIDTH/HEIGHT), with compile-time fallback defaults. */
+#ifndef ARC_IMG_TILE_WIDTH
+#ifdef CONFIG_ARC_IMG_TILE_WIDTH
+#define ARC_IMG_TILE_WIDTH   CONFIG_ARC_IMG_TILE_WIDTH
+#else
+#define ARC_IMG_TILE_WIDTH   64
+#endif
+#endif
+#ifndef ARC_IMG_TILE_HEIGHT
+#ifdef CONFIG_ARC_IMG_TILE_HEIGHT
+#define ARC_IMG_TILE_HEIGHT  CONFIG_ARC_IMG_TILE_HEIGHT
+#else
+#define ARC_IMG_TILE_HEIGHT  16
+#endif
+#endif
+
 typedef void (*drv_epic_cplt_cbk)(EPIC_HandleTypeDef *);
 
 #ifndef DRV_EPIC_NEW_API
@@ -75,6 +96,7 @@ typedef enum
     DRV_EPIC_DRAW_LINE,
     DRV_EPIC_DRAW_BORDER,
     DRV_EPIC_DRAW_POLYGON,
+    DRV_EPIC_DRAW_SHADOW,
     DRV_EPIC_DRAW_MAX,
     DRV_EPIC_INVALID = 0xFFFF,      //Invalid
 } drv_epic_op_type_t;
@@ -113,11 +135,54 @@ typedef struct
     uint32_t br; //Bottom-right
 } rect_vertex_color_t;
 
+/* Optional rectangle image. The producer owns this descriptor and its buffers
+ * until the render list completes. Image coordinates are the first tile origin. */
+typedef struct
+{
+    EPIC_LayerConfigTypeDef layer;
+    uint8_t tiled;
+} drv_epic_rect_image_t;
+
+typedef struct
+{
+    uint8_t r, g, b, opa, frac;
+} drv_epic_gradient_stop_t;
+
+typedef struct
+{
+    EPIC_AreaTypeDef area;
+    uint16_t radius;
+    uint8_t direction;
+    uint8_t extend;
+    uint8_t stop_count;
+    uint8_t opa;
+    drv_epic_gradient_stop_t stops[DRV_EPIC_GRADIENT_STOP_MAX];
+    int32_t p[8]; /* linear start/end, radial focal/focal extent/end/end extent, or conical center */
+    int16_t start_angle, end_angle;
+} drv_epic_gradient_t;
+
+typedef enum
+{
+    DRV_EPIC_FILL_SOLID = 0,
+    /* CPU-generated gradient colors; EPIC four-corner interpolation cannot
+     * directly generate radial gradients or other unsupported color patterns. */
+    DRV_EPIC_FILL_GRADIENT,
+} drv_epic_fill_type_t;
+
+typedef struct
+{
+    uint8_t type;
+    uint8_t r, g, b, opa;
+    drv_epic_gradient_t gradient;
+} drv_epic_fill_t;
+
 typedef struct
 {
     drv_epic_op_type_t  op;
     EPIC_AreaTypeDef clip_area;
     EPIC_LayerConfigTypeDef mask;
+    uint8_t parent_mask_owned; // This operation owns an A8 mask or one cache reference.
+    void *parent_mask_ref; // Non-NULL when parent_mask_owned refers to a shared cache entry.
 
     union
     {
@@ -125,17 +190,12 @@ typedef struct
         {
             EPIC_LayerConfigTypeDef layer;
             uint8_t use_dest_as_bg; // See drv_epic_blend_mode_type_t
+            uint8_t layer_owned; // Offscreen pixels and mask are released after consumption.
             uint8_t r;
             uint8_t g;
             uint8_t b;
         } blend;
-        struct
-        {
-            uint8_t r;
-            uint8_t g;
-            uint8_t b;
-            uint8_t opa;
-        } fill;
+        drv_epic_fill_t fill;
         struct
         {
             uint32_t color_mode;
@@ -161,6 +221,7 @@ typedef struct
             uint8_t round_end;
 
             uint32_t argb8888;
+            EPIC_LayerConfigTypeDef *image;
         } arc;
         struct
         {
@@ -170,10 +231,13 @@ typedef struct
             uint16_t top_fillet : 1;
             uint16_t bot_fillet : 1;
             uint16_t grad_color_en : 1;
-            uint16_t reserved  : 13;
+            uint16_t grad_area_en : 1;
+            uint16_t reserved  : 12;
 
             uint32_t argb8888;
             rect_vertex_color_t grad_color;
+            EPIC_AreaTypeDef grad_area; /* Optional mapping area; geometry stays in area. */
+            drv_epic_rect_image_t *bg_image;
         } rectangle;
         struct
         {
@@ -200,10 +264,22 @@ typedef struct
             uint8_t bot_side : 1;
             uint8_t left_side : 1;
             uint8_t right_side : 1;
-            uint8_t reserved : 4;
+            uint8_t mask_owned : 1; // Producer owns the parent mask until render completion.
+            uint8_t reserved : 3;
 
             uint32_t argb8888;
         } border;
+        struct
+        {
+            EPIC_AreaTypeDef area;
+            uint16_t radius;
+            uint16_t width;
+            int16_t spread;
+            int16_t ofs_x;
+            int16_t ofs_y;
+            uint8_t mask_owned;
+            uint32_t argb8888;
+        } shadow;
         struct
         {
             EPIC_PointTypeDef points[DRV_EPIC_POLYGON_POINT_MAX];
@@ -376,4 +452,3 @@ rt_err_t drv_epic_copy(const uint8_t *src, uint8_t *dst,
                        drv_epic_cplt_cbk cbk);
 
 #endif /* __DRV_EPIC_H__ */
-

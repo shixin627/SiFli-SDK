@@ -2137,7 +2137,7 @@ static int audio_bt_name_event(uint16_t type, uint16_t event_id,
     }
     return 0;
 }
-#endif
+#endif /* BT_FINSH */
 
 int ble_app_init(void)
 {

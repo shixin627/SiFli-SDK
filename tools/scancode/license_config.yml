@@ -15,12 +15,14 @@ exclude:
     - yml
     - yaml
     - html
+    - js
     - rst
     - conf
     - cfg
     - config
     - bat
     - md
+    - sh
   special_file:
     - SConscript
     - SConscript.jinja2
@@ -72,6 +74,7 @@ extensions:
       - "external/libepub"
       - "tools/mkfatimg/mkfatimg"
       - "rtos/rtthread/components/dfs/filesystems/elmfat"
+      - "middleware/test_fwk/mocks"
     ignore_license: true
     ignore_copyright: true
   - path:
@@ -90,6 +93,12 @@ extensions:
     - "install.ps1"
     ignore_license: true
     ignore_copyright: true
-
+  # aic8800d40-n: firmware binary array headers (generated from .bin) and Marvell UAP API,
+  # not AIC/SiFli original code
+  - path:
+      - "customer/peripherals/wifi/aic8800d40-n/platform/fmac/fw"
+      - "customer/peripherals/wifi/aic8800d40-n/platform/uapapi"
+    ignore_license: true
+    ignore_copyright: true
 
 

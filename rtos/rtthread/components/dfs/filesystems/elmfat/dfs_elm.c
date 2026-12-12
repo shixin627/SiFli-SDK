@@ -79,6 +79,10 @@ static int elm_result_to_dfs(FRESULT result)
         status = -EINVAL;
         break;
 
+    case FR_TIMEOUT:
+        status = -ETIMEDOUT;
+        break;
+
     default:
         status = -1;
         break;
@@ -629,8 +633,14 @@ int dfs_elm_write(struct dfs_fd *file, const void *buf, size_t len)
     file->pos  = fd->fptr;
     file->size = f_size(fd);
     if (result == FR_OK)
+    {
+        if (byte_write != len)
+        {
+            rt_kprintf("%s short write:%u/%u\n", __func__, (unsigned)byte_write, (unsigned)len);
+        }
         return byte_write;
-
+    }
+    rt_kprintf("%s ret:%d\n", __func__, result);
     return elm_result_to_dfs(result);
 }
 
@@ -1680,7 +1690,7 @@ int ff_cre_syncobj(BYTE drv, FF_SYNC_t *m)
     rt_mutex_t mutex;
 
     rt_snprintf(name, sizeof(name), "fat%d", drv);
-    mutex = rt_mutex_create(name, RT_IPC_FLAG_FIFO);
+    mutex = rt_mutex_create(name, RT_IPC_FLAG_PRIO);
     if (mutex != RT_NULL)
     {
         *m = mutex;

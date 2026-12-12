@@ -20,7 +20,7 @@ void BSP_PIN_Init(void)
 
     // SDIO1
 #ifdef BSP_USING_SDMMC1
-#if !defined(BSP_USING_BOARD_DPI_HDK_LB575YBBN6_E8_QSPI) && !defined(BSP_USING_BOARD_DPI_HDK_LB575YBBN6_S8_QSPI)
+#if !defined(BSP_USING_BOARD_DPI_HDK_LB57EYBBN6_E8_QSPI) && !defined(BSP_USING_BOARD_DPI_HDK_LB57EYBBN6_S8_QSPI)
     /* single-line */
     HAL_PIN_Set(PAD_PA08, SD1_CLK, PIN_NOPULL, 1);
     HAL_PIN_Set(PAD_PA09, SD1_CMD, PIN_PULLUP, 1);
@@ -31,7 +31,7 @@ void BSP_PIN_Init(void)
     HAL_PIN_CompileTimeSet(PAD_PA17, SD1_DIO1, PIN_PULLUP, 1);
     HAL_PIN_CompileTimeSet(PAD_PA12, SD1_DIO2, PIN_PULLUP, 1);
     HAL_PIN_CompileTimeSet(PAD_PA13, SD1_DIO3, PIN_PULLUP, 1);
-#endif /* !BSP_USING_BOARD_DPI_HDK_LB575YBBN6_E8_QSPI && !BSP_USING_BOARD_DPI_HDK_LB575YBBN6_S8_QSPI*/
+#endif /* !BSP_USING_BOARD_DPI_HDK_LB57EYBBN6_E8_QSPI && !BSP_USING_BOARD_DPI_HDK_LB57EYBBN6_S8_QSPI*/
 
 #endif /* BSP_USING_SDMMC1 */
 
@@ -42,6 +42,27 @@ void BSP_PIN_Init(void)
     HAL_PIN_Set(PAD_PA05, SD2_DIO1, PIN_PULLUP, 1);
     HAL_PIN_Set(PAD_PA00, SD2_DIO2, PIN_PULLUP, 1);
     HAL_PIN_Set(PAD_PA01, SD2_DIO3, PIN_PULLUP, 1);
+
+#ifdef RT_USING_WIFI
+    HAL_PIN_Set_DS0(PAD_PA00, 1, 1);
+    HAL_PIN_Set_DS1(PAD_PA00, 1, 0);
+
+    HAL_PIN_Set_DS0(PAD_PA01, 1, 1);
+    HAL_PIN_Set_DS1(PAD_PA01, 1, 0);
+
+    HAL_PIN_Set_DS0(PAD_PA02, 1, 1);
+    HAL_PIN_Set_DS1(PAD_PA02, 1, 0);
+
+    HAL_PIN_Set_DS0(PAD_PA03, 1, 1);
+    HAL_PIN_Set_DS1(PAD_PA03, 1, 0);
+
+    HAL_PIN_Set_DS0(PAD_PA04, 1, 1);
+    HAL_PIN_Set_DS1(PAD_PA04, 1, 0);
+
+    HAL_PIN_Set_DS0(PAD_PA05, 1, 1);
+    HAL_PIN_Set_DS1(PAD_PA05, 1, 0);
+#endif
+
 #endif /* BSP_USING_SDMMC2 */
 
 
@@ -93,6 +114,28 @@ void BSP_PIN_Init(void)
 #endif /* BOARD_DVP_PINMAP_0 */
 
 #endif /* BSP_USING_DCMI */
+
+#ifdef BSP_USING_BT656
+    /*
+     * ARK7128 BT.656 decoder on the DPI HDK: I2C1 control bus (slave 0x58)
+     * and DCMI embedded-sync data pins. Embedded sync does not use the
+     * VSYNC/HSYNC pins, so only PCLK and D0..D7 are configured here.
+     */
+    HAL_PIN_Set(PAD_PA23, I2C1_SCL, PIN_PULLUP, 1);
+    HAL_PIN_Set(PAD_PA22, I2C1_SDA, PIN_PULLUP, 1);
+    HAL_PIN_Set(PAD_PA03, DCMI_CLK, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA04, DCMI_DI0, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA08, DCMI_DI1, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA09, DCMI_DI2, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA05, DCMI_DI3, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA10, DCMI_DI4, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA07, DCMI_DI5, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA36, DCMI_DI6, PIN_NOPULL, 1);
+    HAL_PIN_Set(PAD_PA35, DCMI_DI7, PIN_NOPULL, 1);
+#ifdef BSP_USING_SDMMC2
+#error "SDMMC2 shares the same pin with BT656"
+#endif /* BSP_USING_SDMMC2 */
+#endif /* BSP_USING_BT656 */
 
 #ifdef BSP_USING_PDM1
     HAL_PIN_Set(PAD_PA20, PDM1_CLK, PIN_NOPULL, 1);
