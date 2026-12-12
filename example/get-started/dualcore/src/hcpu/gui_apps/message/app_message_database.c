@@ -57,6 +57,24 @@ static void print_hex(const uint8_t *data, size_t len)
     rt_kprintf("\n");
 }
 
+#ifndef _MSC_VER
+/* Copy one ANCS attribute into a NUL-terminated heap string. The length comes
+ * from the phone, so a failed allocation must not be dereferenced: return
+ * NULL and let the caller skip the attribute. Caller frees with rt_free. */
+static uint8_t *ancs_attr_dup(const ble_ancs_attr_value_t *att_value)
+{
+    uint8_t *s = rt_malloc(att_value->len + 1);
+    if (s == NULL)
+    {
+        LOG_E("[ANCS] OOM: attr %d len %d dropped", att_value->attr_id, att_value->len);
+        return NULL;
+    }
+    rt_memcpy(s, att_value->data, att_value->len);
+    s[att_value->len] = 0;
+    return s;
+}
+#endif
+
 static int app_ble_callback(data_callback_arg_t *arg)
 {
     if (MSG_SERVICE_DATA_NTF_IND == arg->msg_id)
@@ -98,36 +116,39 @@ static int app_ble_callback(data_callback_arg_t *arg)
         {
             if (att_value->attr_id == BLE_ANCS_APP_ATTR_ID_DISPLAY_NAME)
             {
-                uint8_t *app_name = rt_malloc(att_value->len + 1);
-                rt_memcpy(app_name, att_value->data, att_value->len);
-                app_name[att_value->len] = 0;
-                app_message_set_app_name(app_name);
-                LOG_D("[ANCS] len:%d, DISPLAY_NAME:%s\n", att_value->len, app_name);
-                print_hex(app_name, att_value->len);
-                uint8_t type = get_notification_type_from_ios_ancs_name((const char *)app_name);
-                app_message_set_app_index(type);
-                notification.type = type;
-                rt_free(app_name);
+                uint8_t *app_name = ancs_attr_dup(att_value);
+                if (app_name != NULL)
+                {
+                    app_message_set_app_name(app_name);
+                    LOG_D("[ANCS] len:%d, DISPLAY_NAME:%s\n", att_value->len, app_name);
+                    print_hex(app_name, att_value->len);
+                    uint8_t type = get_notification_type_from_ios_ancs_name((const char *)app_name);
+                    app_message_set_app_index(type);
+                    notification.type = type;
+                    rt_free(app_name);
+                }
             }
             else if (att_value->attr_id == BLE_ANCS_NOTIFICATION_ATTR_ID_TITLE)
             {
-                uint8_t *title = rt_malloc(att_value->len + 1);
-                rt_memcpy(title, att_value->data, att_value->len);
-                title[att_value->len] = 0;
-                app_message_set_title(title);
-                strncpy(notification.title, (const char *)title,
-                        sizeof(notification.title) - 1);
-                rt_free(title);
+                uint8_t *title = ancs_attr_dup(att_value);
+                if (title != NULL)
+                {
+                    app_message_set_title(title);
+                    strncpy(notification.title, (const char *)title,
+                            sizeof(notification.title) - 1);
+                    rt_free(title);
+                }
             }
             else if (att_value->attr_id == BLE_ANCS_NOTIFICATION_ATTR_ID_MESSAGE)
             {
-                uint8_t *message = rt_malloc(att_value->len + 1);
-                rt_memcpy(message, att_value->data, att_value->len);
-                message[att_value->len] = 0;
-                app_message_set_content(message);
-                strncpy(notification.message, (const char *)message,
-                        sizeof(notification.message) - 1);
-                rt_free(message);
+                uint8_t *message = ancs_attr_dup(att_value);
+                if (message != NULL)
+                {
+                    app_message_set_content(message);
+                    strncpy(notification.message, (const char *)message,
+                            sizeof(notification.message) - 1);
+                    rt_free(message);
+                }
             }
             att_value = (ble_ancs_attr_value_t *)((uint8_t *)att_value + sizeof(ble_ancs_attr_value_t) + att_value->len);
         }
