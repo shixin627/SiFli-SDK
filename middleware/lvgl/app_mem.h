@@ -95,7 +95,15 @@ void *app_cache_realloc_ex(void *memory, size_t new_size, image_cache_t cache_ty
 void app_cache_free(void *p);
 
 /**
-@brief Non-zero if image-cache buffers are queued for deferred free.
+@brief Free cache mem immediately. Only for buffers that no pending render list can
+reference any more; use app_cache_free() otherwise.
+@param[in] p Pointer of free mem
+*/
+void app_cache_free_now(void *p);
+
+/**
+@brief Number of image-cache buffers queued for deferred free (non-zero if a
+flush is needed).
 */
 int app_cache_has_deferred(void);
 

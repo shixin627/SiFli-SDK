@@ -932,6 +932,11 @@ void app_svg_free(void *ptr)
 /*--------------------------------------fixed mem (for svg) end--------------------------------------*/
 
 
+#if IMAGE_CACHE_IN_PSRAM_SIZE > 0
+/* Set when the PSRAM image heap ran out; handled in app_cache_flush_deferred(). */
+static volatile bool s_cache_reclaim_pending;
+#endif
+
 void *app_cache_alloc(size_t size, image_cache_t cache_type)
 {
     uint8_t *p = NULL;
@@ -958,19 +963,11 @@ void *app_cache_alloc(size_t size, image_cache_t cache_type)
         if (p)((uint32_t *) p)[0] = PSRAM_HEAP;
     }
 
-#if defined(RT_USING_DFS)
-    /* Clean image cache to reclaim PSRAM when allocation fails or available memory is low. */
-    if (p && app_image_psram_memheap.available_size < 150 * 1024)
-    {
-        app_img_cache_clean();
-    }
-    if (!p)
-    {
-        app_img_cache_clean();
-        p = (uint8_t *)rt_memheap_alloc(&app_image_psram_memheap, size);
-        if (p)((uint32_t *) p)[0] = PSRAM_HEAP;
-    }
-#endif
+    /* Do not clean the LVGL image cache here: the caller may be drawing one of
+     * those images right now (its entry would be zeroed -> "Unknown format 0"
+     * assert), and the buffers are freed deferred, so a retry could not succeed
+     * anyway. Ask app_cache_flush_deferred() to do it at its safe point. */
+    if (!p) s_cache_reclaim_pending = true;
 #endif
 
     if (!p && cache_type != IMAGE_CACHE_PSRAM_ONLY)
@@ -1007,14 +1004,19 @@ void *app_cache_alloc(size_t size, image_cache_t cache_type)
  * app_cache_flush_deferred(), which lv_gpu_render_start() calls only when the GPU
  * is idle (drv_epic_is_busy()==false). At that point every committed render list
  * has completed, so nothing references these buffers, and no new list has started
- * building yet -> the free is safe. On the (pathological) event that the queue is
- * full we leak the buffer rather than risk a use-after-free.
+ * building yet -> the free is safe.
+ *
+ * The queue is an intrusive list, so it has no capacity limit and never leaks: the
+ * 4-byte heap-type header in front of each buffer also holds the link to the next
+ * queued header (headers are 4-byte aligned, the type uses the low 2 bits). Only
+ * the header is touched; the pixels stay intact for the GPU.
  */
-#define APP_CACHE_DEFER_MAX 64
-static void *s_cache_deferred[APP_CACHE_DEFER_MAX];
-static uint16_t s_cache_deferred_cnt = 0;
+#define APP_CACHE_HDR_TYPE_MASK 3U
+#define APP_CACHE_DEFER_END     4U  /* Non-zero, so a queued header is always > TYPE_MASK */
+static uint32_t s_cache_deferred_head = APP_CACHE_DEFER_END;
+static uint32_t s_cache_deferred_cnt = 0;
 
-static void app_cache_free_now(void *p)
+void app_cache_free_now(void *p)
 {
     if (!p)
     {
@@ -1036,16 +1038,26 @@ static void app_cache_free_now(void *p)
 
 void app_cache_free(void *p)
 {
-    rt_enter_critical();
-    if (s_cache_deferred_cnt < APP_CACHE_DEFER_MAX)
+    if (!p)
     {
-        s_cache_deferred[s_cache_deferred_cnt++] = p;
-        rt_exit_critical();
+        return;
     }
-    else
+
+    uint32_t *hdr = (uint32_t *)((uint8_t *)p - 4);
+
+    rt_enter_critical();
+    uint32_t type = *hdr;
+    if (type <= APP_CACHE_HDR_TYPE_MASK)
     {
-        rt_exit_critical();
-        /* Queue full (pathological): leak this buffer rather than risk a UAF. */
+        *hdr = s_cache_deferred_head | type;
+        s_cache_deferred_head = (uint32_t)hdr;
+        s_cache_deferred_cnt++;
+    }
+    rt_exit_critical();
+
+    if (type > APP_CACHE_HDR_TYPE_MASK)
+    {
+        rt_kprintf("app_cache_free: %p double free or corrupted (0x%x)\n", p, type);
     }
 
 #ifdef RT_USING_FINSH
@@ -1053,29 +1065,45 @@ void app_cache_free(void *p)
 #endif
 }
 
-/* Non-zero if there are buffers waiting to be freed. */
+/* Number of buffers waiting to be freed; also non-zero if a reclaim is pending. */
 int app_cache_has_deferred(void)
 {
-    return s_cache_deferred_cnt != 0;
+#if IMAGE_CACHE_IN_PSRAM_SIZE > 0
+    if (s_cache_reclaim_pending) return (int)s_cache_deferred_cnt + 1;
+#endif
+    return (int)s_cache_deferred_cnt;
 }
 
 /*
- * Free everything queued by app_cache_free(). MUST be called only when the GPU is
- * idle and no render list is being built (see lv_gpu_render_start()). Snapshot the
- * queue under a short critical section, then free outside it.
+ * Free everything queued by app_cache_free(). MUST be called only from the LVGL
+ * thread when the GPU is idle and no render list is being built (see
+ * lv_gpu_render_start()). The list is detached under a short critical section and
+ * freed outside it.
  */
 void app_cache_flush_deferred(void)
 {
-    void *local[APP_CACHE_DEFER_MAX];
-    uint16_t n;
+#if IMAGE_CACHE_IN_PSRAM_SIZE > 0
+    if (s_cache_reclaim_pending)
+    {
+        s_cache_reclaim_pending = false;
+        app_img_cache_clean(); /* Queues the decoded images, freed right below */
+    }
+#endif
 
     rt_enter_critical();
-    n = s_cache_deferred_cnt;
-    for (uint16_t i = 0; i < n; i++) local[i] = s_cache_deferred[i];
+    uint32_t node = s_cache_deferred_head;
+    s_cache_deferred_head = APP_CACHE_DEFER_END;
     s_cache_deferred_cnt = 0;
     rt_exit_critical();
 
-    for (uint16_t i = 0; i < n; i++) app_cache_free_now(local[i]);
+    while (node != APP_CACHE_DEFER_END)
+    {
+        uint32_t *hdr = (uint32_t *)node;
+
+        node = *hdr & ~APP_CACHE_HDR_TYPE_MASK;
+        *hdr &= APP_CACHE_HDR_TYPE_MASK;
+        app_cache_free_now((uint8_t *)hdr + 4);
+    }
 }
 
 void *app_cache_realloc_ex(void *memory, size_t new_size, image_cache_t cache_type)

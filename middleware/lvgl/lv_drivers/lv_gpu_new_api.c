@@ -130,6 +130,9 @@ static void lv_gpu_render_trav_cb(drv_epic_operation *op, void *usr_data)
 
     int ref_count = (int)usr_data;
 
+    /* UNLOCK runs after the GPU finished this list, so buffers owned by the
+     * operation alone are freed immediately instead of deferred. */
+
     /* Release the parent mask this operation referenced. A cache-backed mask
      * only drops the shared entry's ref count; an independently snapshot mask
      * is freed directly. The shared coverage must outlive every operation
@@ -147,7 +150,7 @@ static void lv_gpu_render_trav_cb(drv_epic_operation *op, void *usr_data)
         else
         {
             /* Independently allocated snapshot: owned solely by this op. */
-            app_cache_free(op->mask.data);
+            app_cache_free_now(op->mask.data);
         }
         op->mask.data = NULL;
         op->parent_mask_owned = 0;
@@ -168,7 +171,7 @@ static void lv_gpu_render_trav_cb(drv_epic_operation *op, void *usr_data)
                 ((op->op == DRV_EPIC_DRAW_BORDER && op->desc.border.mask_owned) ||
                  (op->op == DRV_EPIC_DRAW_SHADOW && op->desc.shadow.mask_owned)))
         {
-            app_cache_free(op->mask.data);
+            app_cache_free_now(op->mask.data);
             op->mask.data = NULL;
             if (op->op == DRV_EPIC_DRAW_BORDER) op->desc.border.mask_owned = 0;
             else op->desc.shadow.mask_owned = 0;
@@ -179,7 +182,7 @@ static void lv_gpu_render_trav_cb(drv_epic_operation *op, void *usr_data)
             app_mem_set_ref_count((void *)op->desc.rectangle.bg_image->layer.data, ref_count, MEM_ASYN_IMG);
         if (op->desc.rectangle.bg_image && REDER_MEM_UNLOCK == ref_count)
         {
-            app_cache_free(op->desc.rectangle.bg_image);
+            app_cache_free_now(op->desc.rectangle.bg_image);
             op->desc.rectangle.bg_image = NULL;
             op->mask.data = NULL;
         }
@@ -193,10 +196,10 @@ static void lv_gpu_render_trav_cb(drv_epic_operation *op, void *usr_data)
                 /* Owned L8 snapshots include the palette header before the pixels. */
                 if (data && op->desc.blend.layer.color_mode == EPIC_INPUT_L8)
                     data = op->desc.blend.layer.lookup_table - sizeof(uint32_t);
-                app_cache_free(data);
+                app_cache_free_now(data);
                 op->desc.blend.layer.data = NULL;
                 op->desc.blend.layer.lookup_table = NULL;
-                if (op->mask.data) app_cache_free(op->mask.data);
+                if (op->mask.data) app_cache_free_now(op->mask.data);
                 op->mask.data = NULL;
                 op->desc.blend.layer_owned = 0;
             }
@@ -1368,7 +1371,7 @@ static void parent_mask_cache_release(parent_mask_cache_t *cache)
 
     if (release)
     {
-        app_cache_free(cache->coverage);
+        app_cache_free_now(cache->coverage);  /* Every list that used it has finished */
         app_free(cache);
     }
 }
@@ -3049,14 +3052,20 @@ static void draw_ctx_setup_gpu(lv_draw_ctx_t *p_draw_ctx, bool en)
  * queued buffers, and the new list has not started referencing anything yet. */
 extern int app_cache_has_deferred(void);
 extern void app_cache_flush_deferred(void);
+#define APP_CACHE_DEFER_WAIT_CNT 64
 
 uint32_t lv_gpu_render_start(lv_disp_drv_t *disp_drv)
 {
     uint32_t draw_buf_cf;
 
-    if (app_cache_has_deferred() && !drv_epic_is_busy())
+    int deferred = app_cache_has_deferred();
+    if (deferred)
     {
-        app_cache_flush_deferred();
+        /* Back-to-back frames may never leave the GPU idle here: once a lot has
+         * piled up, wait (bounded) for the previous frame instead of growing. */
+        for (uint32_t i = 0; deferred >= APP_CACHE_DEFER_WAIT_CNT && i < 50 && drv_epic_is_busy(); i++)
+            rt_thread_mdelay(2);
+        if (!drv_epic_is_busy()) app_cache_flush_deferred();
     }
 
     if (set_px_cb_rgb565 == disp_drv->set_px_cb)
