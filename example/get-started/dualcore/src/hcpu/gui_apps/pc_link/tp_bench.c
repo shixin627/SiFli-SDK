@@ -14,6 +14,11 @@
  * script can line the strokes up with the cursor it samples on the computer
  * (tools: project/hcpu/_tp_bench_host.py, project/hcpu/_tp_diag.ps1).
  *
+ * 'u' = UI stress instead: TPB_UI_CYCLES times pull the notification page down
+ * and push it back up, then tap the bare face once (must open the touchpad).
+ * The status read carries heap / PSRAM image-heap levels, so a leak in the draw
+ * path shows up as a falling "pa" (tools: project/hcpu/_ui_stress.ps1).
+ *
  * Default 0: nothing here is compiled into a normal build.
  */
 #include <rtthread.h>
@@ -58,6 +63,110 @@ static volatile bool s_go;    /* BLE task -> GUI: start a run */
 static volatile bool s_leave; /* BLE task -> GUI: leave the touchpad */
 static volatile uint8_t s_runs; /* runs finished */
 static uint32_t s_last_mv, s_last_tx, s_last_full; /* last stroke */
+
+/* ---- 'u': notification page pull-down stress + face tap ---- */
+#define TPB_UI_CYCLES   60
+#define TPB_UI_DRAG_MS  300
+#define TPB_UI_REST_MS  700
+#define TPB_UI_BOTTOM   462 /* pushed up from the edge: a card would take a drag on itself */
+#define TPB_UI_TAP_MS   90
+#define TPB_UI_TAP_WAIT 1500
+
+typedef enum { UI_OFF, UI_DOWN, UI_DOWN_REST, UI_UP, UI_UP_REST, UI_TAP, UI_TAP_REST } ui_phase_t;
+
+extern struct rt_memheap app_image_psram_memheap;
+extern int app_cache_has_deferred(void);
+extern bool clock_main_page_is_home(void);
+
+static volatile bool s_ui_go;
+static ui_phase_t s_ui = UI_OFF;
+static uint32_t s_ui_t0;
+static uint16_t s_ui_cycle, s_ui_opened, s_ui_closed;
+static int8_t s_ui_tap = -1;       /* -1 not run, 0 touchpad stayed shut, 1 opened */
+static uint32_t s_psram_min = UINT32_MAX;
+static int s_defer_max;
+
+static void ui_phase(ui_phase_t p)
+{
+    s_ui = p;
+    s_ui_t0 = lv_tick_get();
+}
+
+/* A lift is reported at (0,0), exactly like the FT3168 driver does: code that reads
+   the point on RELEASED must fail here too, not only under a real finger. */
+static void ui_finger(lv_indev_data_t *data, int y, bool down)
+{
+    data->point.x = down ? TPB_Y : 0;
+    data->point.y = (lv_coord_t)(down ? y : 0);
+    data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+/* Returns true when the stress owns this read (data filled). */
+static bool ui_stress_read(lv_indev_data_t *data)
+{
+    int deferred = app_cache_has_deferred();
+    if (deferred > s_defer_max)
+        s_defer_max = deferred;
+    if (app_image_psram_memheap.available_size < s_psram_min)
+        s_psram_min = app_image_psram_memheap.available_size;
+
+    if (s_ui_go)
+    {
+        s_ui_go = false;
+        s_ui_cycle = s_ui_opened = s_ui_closed = 0;
+        s_ui_tap = -1;
+        ui_phase(UI_DOWN);
+    }
+    if (s_ui == UI_OFF)
+        return false;
+
+    lv_disp_trig_activity(NULL);
+    uint32_t el = lv_tick_get() - s_ui_t0;
+    int step = (int)(300 * LV_MIN(el, TPB_UI_DRAG_MS) / TPB_UI_DRAG_MS);
+    switch (s_ui)
+    {
+    case UI_DOWN:
+        ui_finger(data, 120 + step, el < TPB_UI_DRAG_MS);
+        if (el >= TPB_UI_DRAG_MS)
+            ui_phase(UI_DOWN_REST);
+        break;
+    case UI_DOWN_REST:
+        ui_finger(data, 420, false);
+        if (el >= TPB_UI_REST_MS)
+        {
+            s_ui_opened += !clock_main_page_is_home();
+            ui_phase(UI_UP);
+        }
+        break;
+    case UI_UP:
+        ui_finger(data, TPB_UI_BOTTOM - step, el < TPB_UI_DRAG_MS);
+        if (el >= TPB_UI_DRAG_MS)
+            ui_phase(UI_UP_REST);
+        break;
+    case UI_UP_REST:
+        ui_finger(data, TPB_UI_BOTTOM - 300, false);
+        if (el >= TPB_UI_REST_MS)
+        {
+            s_ui_closed += clock_main_page_is_home();
+            ui_phase(++s_ui_cycle < TPB_UI_CYCLES ? UI_DOWN : UI_TAP);
+        }
+        break;
+    case UI_TAP:
+        ui_finger(data, 200, el < TPB_UI_TAP_MS);
+        if (el >= TPB_UI_TAP_MS)
+            ui_phase(UI_TAP_REST);
+        break;
+    default: /* UI_TAP_REST */
+        ui_finger(data, 200, false);
+        if (el >= TPB_UI_TAP_WAIT)
+        {
+            s_ui_tap = lv_top_panel_mouse_mode();
+            ui_phase(UI_OFF);
+        }
+        break;
+    }
+    return true;
+}
 
 static void phase(tpb_phase_t p)
 {
@@ -190,7 +299,8 @@ static void bench_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
         if (lv_top_panel_mouse_mode())
             pc_touchpad_bench_leave();
     }
-    (void)bench_read(data);
+    if (!ui_stress_read(data))
+        (void)bench_read(data);
 }
 
 void tp_bench_cmd(uint8_t cmd)
@@ -199,6 +309,8 @@ void tp_bench_cmd(uint8_t cmd)
         s_go = true;
     else if (cmd == 'x')
         s_leave = true;
+    else if (cmd == 'u')
+        s_ui_go = true;
     LOG_W("TPB cmd %c", cmd);
 }
 
@@ -231,6 +343,19 @@ int tp_bench_status(char *buf, int cap)
                          ",\"p\":%d,\"piv\":%d,\"plat\":%d,\"perf\":%d,\"ptx\":%lu,\"prx\":%lu}",
                          p_idx == 0xFF ? -1 : p_idx, p_iv, p_lat, p_perf, (unsigned long)p_tx,
                          (unsigned long)p_rx);
+    }
+    if (n > 0 && n < cap)
+    {
+        rt_uint32_t total, used, max_used;
+        rt_memory_info(&total, &used, &max_used);
+        n--; /* overwrite the closing brace */
+        n += rt_snprintf(buf + n, cap - n,
+                         ",\"hu\":%lu,\"hm\":%lu,\"pa\":%lu,\"pm\":%lu,\"df\":%d,"
+                         "\"ui\":%d,\"uc\":%d,\"uo\":%d,\"ux\":%d,\"tap\":%d}",
+                         (unsigned long)used, (unsigned long)max_used,
+                         (unsigned long)app_image_psram_memheap.available_size,
+                         (unsigned long)s_psram_min, s_defer_max, (int)s_ui, s_ui_cycle,
+                         s_ui_opened, s_ui_closed, s_ui_tap);
     }
     return n;
 }

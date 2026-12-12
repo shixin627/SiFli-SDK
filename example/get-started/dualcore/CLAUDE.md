@@ -129,6 +129,12 @@ Quickref:
 - ⚠️ `list_apps`(plural,PC sim)≠ `list_app`(singular,real hw built-in,列 running app)
 - ⚠️ HCPU 端讀電池走 `SkaiWatchSys.battery_level_value` / `charger_status`,不是 `battery_get_charge_state()`(bloc_battery 沒 link 進 HCPU)
 
+## 實機模擬觸控測試
+
+改觸控流程、繪圖路徑,或追反覆操作才出現的當機 / 洩漏時,用真手錶自動操作來驗證(founder 2026-12-12 指定的測試方式):`TP_LATENCY_BENCH 1` → 刷機 → `project/hcpu/_ui_stress.ps1`,測完務必改回 0。
+
+**Full docs**: [`docs/real-hw-touch-test.md`](docs/real-hw-touch-test.md) — 跑法 / 通過條件 / 寫測試的規則。
+
 ## Real-hw dev iteration
 
 `tools/dev_console/` — Textual TUI (Python 3.11),auto-reconnect 跨 reboot、F1-F8 hotkeys、pattern alerts(REVERTING / Hard Fault / WDT / mark_valid,OTA rollback 測試用)、自動存 `_logs/watch_*.log`.
