@@ -73,6 +73,7 @@
 #include "lv_ext_resource_manager.h"
 #ifdef APP_WATCH_LITE_OS
 #include "pc_link.h"
+#include "face_widget.h"
 #endif
 
 #define DBG_TAG "app.clock"
@@ -694,7 +695,11 @@ static lv_timer_t *s_face_swipe_keepalive = NULL;
 static lv_coord_t s_face_swipe_start_x;
 static lv_coord_t s_face_swipe_start_y;
 static bool s_face_swipe_locked;
-static int s_face_swipe_route; /* 0 none, 1 skaibar(rightward), 2 app list(leftward), 3 vertical */
+static int s_face_swipe_route; /* 0 none, 1 skaibar(rightward), 2 app list(leftward), 3 vertical,
+                                  4 widget strip paging (lite, ADR-0023) */
+#ifdef APP_WATCH_LITE_OS
+static bool s_face_widget_hit; /* this press started on the widget strip */
+#endif
 static void face_swipe_catcher_create(lv_obj_t *parent); /* defined further below */
 
 /* 錶盤長按 + 水平左右搖兩下 → 開滑鼠 app (founder 2026-08-04)。
@@ -1417,6 +1422,10 @@ static void face_swipe_catcher_cb(lv_event_t *e)
         s_face_swipe_locked = false;
         s_face_swipe_route = 0;
         face_shake_disarm(); /* 上一次按壓的殘留(RELEASED 沒送到等)先清乾淨 */
+#ifdef APP_WATCH_LITE_OS
+        /* Decided here: RELEASED always reports (0,0) on this panel. */
+        s_face_widget_hit = face_widget_hit(&pt);
+#endif
     }
     else if (code == LV_EVENT_LONG_PRESSED)
     {
@@ -1441,8 +1450,16 @@ static void face_swipe_catcher_cb(lv_event_t *e)
            同時停止聽搖晃(founder:有滑動就不要觸發)。 */
         lv_coord_t slop = s_face_shake_armed ? FACE_SHAKE_SLOP : FACE_SWIPE_SLOP;
 #ifdef APP_WATCH_LITE_OS
-        /* lite OS:沒有左右頁 —— 水平拖不鎖 route。 */
-        if (0)
+        /* lite OS:沒有左右頁 —— 水平拖只在 widget 列上鎖定,用來翻 widget
+           (route 4,ADR-0023);其他地方的水平拖照舊不鎖。 */
+        if (!s_face_swipe_locked && s_face_widget_hit && LV_ABS(dx) > slop &&
+            LV_ABS(dx) > LV_ABS(dy))
+        {
+            s_face_swipe_locked = true;
+            s_face_swipe_route = 4;
+            face_widget_drag_begin();
+        }
+        else if (0)
 #else
         if (!s_face_swipe_locked && LV_ABS(dx) > slop && LV_ABS(dx) > LV_ABS(dy))
 #endif
@@ -1493,6 +1510,12 @@ static void face_swipe_catcher_cb(lv_event_t *e)
             extern void clock_main_notify_follow_update(lv_coord_t);
             clock_main_notify_follow_update(dy);
         }
+#ifdef APP_WATCH_LITE_OS
+        else if (s_face_swipe_locked && s_face_swipe_route == 4)
+        {
+            face_widget_drag_update(dx);
+        }
+#endif
     }
     else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST)
     {
@@ -1520,6 +1543,14 @@ static void face_swipe_catcher_cb(lv_event_t *e)
             extern void clock_main_notify_follow_end(lv_coord_t, lv_coord_t);
             clock_main_notify_follow_end(dy, v.y);
         }
+#ifdef APP_WATCH_LITE_OS
+        else if (s_face_swipe_locked && s_face_swipe_route == 4)
+        {
+            /* Settles on the last PRESSING position / speed it saw: RELEASED
+               reports (0,0) on this panel. */
+            face_widget_drag_end();
+        }
+#endif
         s_face_swipe_locked = false;
         s_face_swipe_route = 0;
         face_shake_disarm(); /* 放開手指=這次搖晃視窗結束(沒湊滿兩下就作廢) */
@@ -1527,9 +1558,18 @@ static void face_swipe_catcher_cb(lv_event_t *e)
         if (code == LV_EVENT_RELEASED && tap_candidate)
         {
             tap_candidate = false;
-            LOG_I("face tap -> touchpad");
-            pc_touchpad_show();
+            if (s_face_widget_hit)
+            {
+                /* A tap on the widget strip is the widget's, never the touchpad's. */
+                face_widget_tap();
+            }
+            else
+            {
+                LOG_I("face tap -> touchpad");
+                pc_touchpad_show();
+            }
         }
+        s_face_widget_hit = false;
 #endif
     }
 }

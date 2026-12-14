@@ -35,6 +35,8 @@ void commu_web_control_enable(bool enabled);
 void commu_web_control_route(bool web_route);
 void commu_web_control_active(bool active);
 void commu_send_pointer_busy(bool on);
+bool commu_send_widget_req(uint32_t seq);   /* KEY_WIDGET_EVENT {"req":1,"seq":N} */
+bool commu_send_widget_tap(const char *id); /* KEY_WIDGET_EVENT {"tap":"<id>"} */
 void commu_web_control_touch(bool down);
 void commu_web_control_motion(float yaw_right_dps, float pitch_down_dps);
 void commu_web_control_disconnect(void);

@@ -937,6 +937,15 @@ void resolve_skailink_command(uint8_t key, uint8_t *pValue, uint16_t length)
     case KEY_INPUT_PREFS:
         handle_input_prefs(pValue, length);
         break;
+    case KEY_WIDGETS:
+#ifdef APP_WATCH_LITE_OS
+    {
+        /* Copied into a slot here; parsed and drawn on the GUI thread (face_widget.c). */
+        extern void face_widget_post_json(const uint8_t *json, uint16_t len);
+        face_widget_post_json(pValue, length);
+    }
+#endif
+        break;
     case KEY_PHONE_TABS:
         /* phone→watch (DOWNLINK): 手機前台的分頁清單,滑鼠模式左右切換跟著它走。 */
         handle_phone_tabs(pValue, length);

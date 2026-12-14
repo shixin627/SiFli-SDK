@@ -158,8 +158,13 @@ bool pc_link_select_hid_target(void)
     return true;
 }
 
+/* Last time something wanted the computer link fast (touchpad, air mouse, dictation).
+   Written by the GUI thread and the pc_link worker; read by the worker. */
+static volatile rt_tick_t s_ptr_want_tick;
+
 void pc_link_request_pointer_link(void)
 {
+    s_ptr_want_tick = rt_tick_get();
 #ifndef BSP_USING_PC_SIMULATOR
     extern void ble_app_link_request_pointer_params(uint8_t conn_idx);
     uint8_t idx = pc_link_conn_idx();
@@ -295,9 +300,18 @@ static bool s_sw_active;          /* GUI: an app-switch drag is in progress */
    gaps > 50 ms), so the worker asks once the computer has been linked for
    PC_PTR_SETTLE_MS (encryption / HID setup done), and keeps checking: if the
    interval goes back up later the request goes out again (rate-limited in
-   ble_app_link_request_pointer_params). */
+   ble_app_link_request_pointer_params).
+   Holding 15 ms for as long as the computer stays linked kept the watch radio
+   waking every 75 ms all day — screen off, touchpad closed. So the worker keeps
+   it fast only while something drives the computer (mouse mode, dictation), and
+   PC_PTR_IDLE_MS after the last of that asks once for the idle parameters
+   (45-60 ms, ble_app_link_request_idle_params). Opening the touchpad asks for
+   15 ms again before the mouse layer comes up (pc_touchpad mouse_enter); the
+   first stroke can still land on the slow interval for the ~0.5 s the update
+   takes — the price of not holding it fast while idle. */
 #define PC_PTR_POLL_MS 1000
 #define PC_PTR_SETTLE_MS 2000
+#define PC_PTR_IDLE_MS 30000
 
 bool pc_link_pointer_busy(void)
 {
@@ -343,8 +357,14 @@ static void pc_link_pointer_link_poll(void)
         s_since = rt_tick_get();
         return;
     }
-    if (idx != 0xFF && rt_tick_get() - s_since >= rt_tick_from_millisecond(PC_PTR_SETTLE_MS))
+    if (idx == 0xFF || rt_tick_get() - s_since < rt_tick_from_millisecond(PC_PTR_SETTLE_MS))
+        return;
+    extern bool app_control_get_mouse_mode(void);
+    extern void ble_app_link_request_idle_params(uint8_t conn_idx);
+    if (app_control_get_mouse_mode() || pc_dictation_busy())
         pc_link_request_pointer_link();
+    else if (rt_tick_get() - s_ptr_want_tick >= rt_tick_from_millisecond(PC_PTR_IDLE_MS))
+        ble_app_link_request_idle_params(idx);
 #endif
 }
 

@@ -11,6 +11,9 @@
 #include "ui_img_helper.h"
 #include "ui_helper.h"
 #include "lv_ext_resource_manager.h"
+#ifdef APP_WATCH_LITE_OS
+#include "face_widget.h"
+#endif
 
 #define DBG_LVL DBG_LOG
 #include <rtdbg.h>
@@ -349,6 +352,10 @@ static void app_clock_earth_digital_redraw(lv_timer_t *task)
 
     memcpy(&p_clk_earth_digital->last_redraw_time, &current_time,
            sizeof(app_clock_time_t));
+#ifdef APP_WATCH_LITE_OS
+    /* Same minute redraw: event countdowns / stale dimming ride along. */
+    face_widget_minute_tick();
+#endif
 }
 
 static rt_int32_t resume_callback(void)
@@ -359,6 +366,9 @@ static rt_int32_t resume_callback(void)
             lv_timer_create(app_clock_earth_digital_redraw, 30, (void *)0);
         app_clock_earth_digital_redraw(NULL);
     }
+#ifdef APP_WATCH_LITE_OS
+    face_widget_on_resume();
+#endif
 
     return RT_EOK;
 }
@@ -480,6 +490,11 @@ lv_obj_t *lv_earth_digital_layout_create(lv_obj_t *parent)
 
     p_clk_earth_digital->redraw_task = NULL;
 
+#ifdef APP_WATCH_LITE_OS
+    /* Widget strip under the skyline (ADR-0023); last so it sits above the earth. */
+    face_widget_attach(p_clk_earth_digital->bg);
+#endif
+
     return p_clk_earth_digital->bg;
 }
 
@@ -493,6 +508,9 @@ static rt_int32_t deinit(void)
 {
     if (p_clk_earth_digital)
     {
+#ifdef APP_WATCH_LITE_OS
+        face_widget_detach();
+#endif
         if (p_clk_earth_digital->redraw_task)
         {
             lv_timer_del(p_clk_earth_digital->redraw_task);

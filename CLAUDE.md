@@ -7,4 +7,4 @@
 - `.claude/skills/pc-sim-dev/SKILL.md` — Win32 LVGL PC 模擬器開發 / 除錯流程
 
 ## 紀律
-改完 code 停在總結、列出動了哪些檔；編譯 / 刷機由使用者執行，除非明講要你跑。完整規範見 monorepo root `C:\skaiwalk\CLAUDE.md`。
+改完 code 由 agent 自己編譯、刷機到實機驗證，再總結並列出動了哪些檔（刷機走 COM7）。完整規範見 monorepo root `C:\skaiwalk\CLAUDE.md`。

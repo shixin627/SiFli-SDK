@@ -16,7 +16,7 @@ This file is the **project-specific execution overlay** — commands, file struc
 
 ## Autonomy
 
-Claude 已授權執行此 repo 內所有讀寫 / build / sim 操作。**例外要先確認**:flash 實機(雖然 `echo 13 | uart_download.bat` 可 auto-run,改變硬體狀態)、push 共享 branch、發 PR、改 `external/` 任何檔。
+Claude 已授權執行此 repo 內所有讀寫 / build / sim 操作。編譯與刷機實機也由 Claude 直接執行,不必先確認(`echo 7 | cmd /c project\hcpu\build_sf32lb56-watch_hcpu\uart_download.bat`,這台機器是 COM7)。**例外要先確認**:push 共享 branch、發 PR、改 `external/` 任何檔。
 
 - 改完跑對應 `### Smoke` 必綠
 - 改 GBK / ISO-8859 檔案 → 用 `sed` 不用 Edit/Write(見 § Domain gotchas)
@@ -71,8 +71,8 @@ REM Keil .uvprojx for MDK IDE debug
 project\hcpu\_watch_mdk5.cmd -j8
 
 REM Flash to watch via UART (non-interactive — pipe COM port number):
-echo 13 | cmd /c project\hcpu\build_sf32lb56-watch_hcpu\uart_download.bat
-REM 13 = COM13 = CH342 channel B = boot ROM download port
+echo 7 | cmd /c project\hcpu\build_sf32lb56-watch_hcpu\uart_download.bat
+REM 7 = COM7 = boot ROM download port on the bench PC (older docs said COM13)
 ```
 
 ### Smoke

@@ -917,6 +917,26 @@ void commu_send_pointer_busy(bool on)
     (void)commu_send_string(SKAI_LINK_COMMAND_ID, KEY_POINTER_BUSY, on ? "{\"on\":1}" : "{\"on\":0}");
 }
 
+/* KEY_WIDGET_EVENT (lite OS, ADR-0023): the face widget strip asks for a refresh /
+   reports a tap. GUI thread (face_widget.c). */
+bool commu_send_widget_req(uint32_t seq)
+{
+    char json[40];
+    rt_snprintf(json, sizeof(json), "{\"req\":1,\"seq\":%u}", (unsigned)seq);
+    return commu_send_string(SKAI_LINK_COMMAND_ID, KEY_WIDGET_EVENT, json);
+}
+
+bool commu_send_widget_tap(const char *id)
+{
+    /* face_widget only keeps ids of [A-Za-z0-9_.-]; re-check so nothing can break
+       out of the JSON string. */
+    if (id == NULL || id[0] == '\0' || strlen(id) > 15 || strpbrk(id, "\"\\") != NULL)
+        return false;
+    char json[32];
+    rt_snprintf(json, sizeof(json), "{\"tap\":\"%s\"}", id);
+    return commu_send_string(SKAI_LINK_COMMAND_ID, KEY_WIDGET_EVENT, json);
+}
+
 void commu_web_control_active(bool active)
 {
     rt_mutex_take(&s_web_control_mutex, RT_WAITING_FOREVER);

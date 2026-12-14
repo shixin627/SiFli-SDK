@@ -649,6 +649,12 @@ static void process_lvgl_message(lvgl_msg_t *msg)
         pc_link_apply_pending_tasks();
         break;
     }
+    case LVGL_MSG_TYPE_FACE_WIDGET_RAW:
+    {
+        extern void face_widget_apply_pending(void);
+        face_widget_apply_pending();
+        break;
+    }
 #endif
 
     case LVGL_MSG_TYPE_VOICE_AI_RESULT_RAW:
