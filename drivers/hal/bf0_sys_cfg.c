@@ -297,7 +297,10 @@ int BSP_System_Config(void)
     if (res > 0)
     {
         // set vbuck / ldo as configure.
+        /* On SF32LB56X only HCPU applies the factory PMU trim. */
+#if !defined(SF32LB56X) || defined(SOC_BF0_HCPU)
         BSP_CFG_CALIB_PMU(&vbk_cfg);
+#endif
     }
     else // change default
     {
