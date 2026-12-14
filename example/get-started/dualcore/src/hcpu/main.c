@@ -653,8 +653,13 @@ static uint16_t s_link_intv[8];
 static uint16_t s_link_lat[8];     /* slave latency */
 static uint16_t s_link_intv_max[8]; /* largest interval seen this connection */
 static uint8_t s_link_upd[8];      /* parameter updates this connection (saturates) */
-static rt_tick_t s_link_ptr_tick[8]; /* last pointer-params request */
-static uint8_t s_link_ptr_cnt[8];    /* pointer-params requests this connection */
+static rt_tick_t s_link_ptr_tick[8]; /* last parameter request, either kind (0 = none yet) */
+static uint8_t s_link_ptr_cnt[8];    /* requests since the link last changed mode */
+static uint8_t s_link_mode[8];       /* LINK_MODE_*: what the watch last wanted for the link */
+
+#define LINK_MODE_NONE    0
+#define LINK_MODE_POINTER 1
+#define LINK_MODE_IDLE    2
 
 /* 指標用連線參數:15 ms 固定間隔(Apple 准許 min=max=15 ms;Windows 也收),slave latency 4
    讓沒在動時手錶 radio 最多 75 ms 才醒一次省電,有報告要送時下一個 15 ms 事件就出去。
@@ -663,12 +668,59 @@ static uint8_t s_link_ptr_cnt[8];    /* pointer-params requests this connection 
 #define PTR_LINK_LATENCY 4
 #define PTR_LINK_TIMEOUT 300 /* 3 s */
 
-/* 已經夠快(≤15 ms)就不動;不夠快就要,但同一條連線兩次請求至少隔 PTR_REQ_GAP_MS、
-   最多 PTR_REQ_MAX 次 —— 電腦之後把 interval 調回去(或拒絕)時會再要,但不會狂發
-   (連續參數請求曾把 LCPU BLE controller 弄掛,見 skaiwalk_ble_app_update_conn_param)。
-   pc_link worker 每秒呼叫(電腦連上滿 2 s 起,pc_link.c),進觸控板時 GUI thread 也呼叫。 */
+/* 閒置用連線參數(電腦連著、但沒在用觸控板/飛鼠/聽寫):45-60 ms、latency 4,radio 最多
+   300 ms 才醒一次(指標參數是 75 ms)。HID 報告是手錶往電腦送,latency 不會延遲送出;只有電腦
+   往手錶的資料(工作清單、正在播放)最多晚 300 ms。Apple:min + 15 ms ≤ max、
+   max × (lat+1) = 300 ms ≤ 2 s、ST 4 s > 300 ms × 3。 */
+#define IDLE_LINK_INTV_MIN 36 /* 45 ms */
+#define IDLE_LINK_INTV_MAX 48 /* 60 ms */
+#define IDLE_LINK_LATENCY  4
+#define IDLE_LINK_TIMEOUT  400 /* 4 s */
+
+/* 同一模式內:兩次請求至少隔 PTR_REQ_GAP_MS、最多 PTR_REQ_MAX 次 —— 電腦之後把 interval
+   調回去(或拒絕)時會再要,但不會狂發。切換模式(進出觸控板)時計數歸零,否則進出幾次觸控板
+   後就再也要不到 15 ms;但同一條連線任兩次請求仍至少隔 LINK_REQ_MIN_GAP_MS(連續參數請求曾
+   把 LCPU BLE controller 弄掛,見 skaiwalk_ble_app_update_conn_param)。被擋下的切換不記錄,
+   下一次呼叫再試。pc_link worker 每秒呼叫(電腦連上滿 2 s 起,pc_link.c),進觸控板/開始聽寫
+   時 GUI thread 也呼叫。 */
 #define PTR_REQ_GAP_MS 10000
 #define PTR_REQ_MAX 5
+#define LINK_REQ_MIN_GAP_MS 1000
+
+/* Record that a link already is where `mode` wants it, without asking the peer. */
+static void link_mode_note(uint8_t conn_idx, uint8_t mode)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    if (s_link_mode[conn_idx] != mode)
+    {
+        s_link_mode[conn_idx] = mode;
+        s_link_ptr_cnt[conn_idx] = 0;
+    }
+    rt_hw_interrupt_enable(level);
+}
+
+/* Check-and-claim one `mode` request on a link under a lock: the GUI thread and the
+   pc_link worker both call. *nth = which request of this mode it is. */
+static bool link_param_claim(uint8_t conn_idx, uint8_t mode, uint8_t *nth)
+{
+    rt_tick_t now = rt_tick_get();
+    rt_base_t level = rt_hw_interrupt_disable();
+    uint8_t cnt = s_link_mode[conn_idx] == mode ? s_link_ptr_cnt[conn_idx] : 0;
+    rt_tick_t since = now - s_link_ptr_tick[conn_idx];
+    bool skip = (s_link_ptr_tick[conn_idx] != 0 &&
+                 since < rt_tick_from_millisecond(LINK_REQ_MIN_GAP_MS)) ||
+                cnt >= PTR_REQ_MAX ||
+                (cnt > 0 && since < rt_tick_from_millisecond(PTR_REQ_GAP_MS));
+    if (!skip)
+    {
+        s_link_mode[conn_idx] = mode;
+        s_link_ptr_cnt[conn_idx] = (uint8_t)(cnt + 1);
+        s_link_ptr_tick[conn_idx] = now ? now : 1;
+    }
+    rt_hw_interrupt_enable(level);
+    *nth = (uint8_t)(cnt + 1);
+    return !skip;
+}
 /* Current connection interval of a link, in 1.25 ms units (0 = unknown). */
 uint16_t ble_app_link_interval(uint8_t conn_idx)
 {
@@ -711,26 +763,39 @@ void ble_app_link_request_pointer_params(uint8_t conn_idx)
         return;
     uint16_t cur = s_link_intv[conn_idx];
     if (cur != 0 && cur <= PTR_LINK_INTV)
-        return; /* already fast enough */
-    /* Check-and-claim under a lock: the GUI thread and the pc_link worker both call. */
-    rt_tick_t now = rt_tick_get();
-    rt_base_t level = rt_hw_interrupt_disable();
-    uint8_t cnt = s_link_ptr_cnt[conn_idx];
-    bool skip = cnt >= PTR_REQ_MAX ||
-                (cnt > 0 && now - s_link_ptr_tick[conn_idx] <
-                                rt_tick_from_millisecond(PTR_REQ_GAP_MS));
-    if (!skip)
     {
-        s_link_ptr_cnt[conn_idx] = (uint8_t)(cnt + 1);
-        s_link_ptr_tick[conn_idx] = now;
+        link_mode_note(conn_idx, LINK_MODE_POINTER); /* already fast enough */
+        return;
     }
-    rt_hw_interrupt_enable(level);
-    if (skip)
+    uint8_t nth;
+    if (!link_param_claim(conn_idx, LINK_MODE_POINTER, &nth))
         return;
     LOG_W("conn %d interval %d -> request pointer params (15 ms, latency %d), #%d", conn_idx,
-          cur, PTR_LINK_LATENCY, cnt + 1);
+          cur, PTR_LINK_LATENCY, nth);
     skaiwalk_ble_app_update_conn_param(conn_idx, PTR_LINK_INTV, PTR_LINK_INTV, PTR_LINK_LATENCY,
                                        PTR_LINK_TIMEOUT);
+}
+
+/* Nothing needs the fast link any more: ask once for the idle parameters, so the
+   radio stops waking every 75 ms for a computer link nobody is using. Once per
+   change into idle — if the computer then picks something else, leave it. */
+void ble_app_link_request_idle_params(uint8_t conn_idx)
+{
+    if (!ble_app_link_is_up(conn_idx) || s_link_mode[conn_idx] == LINK_MODE_IDLE)
+        return;
+    uint16_t cur = s_link_intv[conn_idx];
+    if (cur >= IDLE_LINK_INTV_MIN)
+    {
+        link_mode_note(conn_idx, LINK_MODE_IDLE); /* already slow (e.g. Windows' 45 ms) */
+        return;
+    }
+    uint8_t nth;
+    if (!link_param_claim(conn_idx, LINK_MODE_IDLE, &nth))
+        return;
+    LOG_I("conn %d interval %d -> request idle params (45-60 ms, latency %d)", conn_idx, cur,
+          IDLE_LINK_LATENCY);
+    skaiwalk_ble_app_update_conn_param(conn_idx, IDLE_LINK_INTV_MIN, IDLE_LINK_INTV_MAX,
+                                       IDLE_LINK_LATENCY, IDLE_LINK_TIMEOUT);
 }
 
 #ifdef RT_USING_FINSH
@@ -2271,6 +2336,8 @@ int ble_app_event_handler(uint16_t event_id, uint8_t *data, uint16_t len,
             s_link_intv_max[ind->conn_idx] = ind->con_interval;
             s_link_upd[ind->conn_idx] = 0;
             s_link_ptr_cnt[ind->conn_idx] = 0;
+            s_link_ptr_tick[ind->conn_idx] = 0;
+            s_link_mode[ind->conn_idx] = LINK_MODE_NONE;
         }
         env->conn_idx = ind->conn_idx;
         env->conn_para.conn_interval = ind->con_interval;

@@ -52,8 +52,9 @@ void pc_link_set_peer_os(uint8_t conn_idx, pc_os_t os);
 /** Point HID reports at the computer (direct BLE HID, no phone relay).
  *  Returns false when no computer is connected. */
 bool pc_link_select_hid_target(void);
-/** GUI thread: ask the computer once per connection for a pointer-grade link
- *  (15 ms interval). No-op when no computer is connected or it was already asked. */
+/** Ask the computer for a pointer-grade link (15 ms interval) and hold it fast for
+ *  the next PC_PTR_IDLE_MS (pc_link.c); after that the worker relaxes it to the
+ *  idle parameters. Rate-limited; no-op when no computer is connected. */
 void pc_link_request_pointer_link(void);
 
 /* One line (two rows) describing the computer link's connection parameters, for
