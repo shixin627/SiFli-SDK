@@ -620,7 +620,7 @@ void pc_link_post_now_playing_json(const uint8_t *json, uint16_t len)
     post_slot(&s_np_pending, json, len);
 }
 
-/* {"np":{"t":"title","a":"artist","p":1}} — anything missing reads as empty /
+/* {"np":{"t":"title","a":"artist","p":1,"v":40}} ("v" = system volume) — anything missing reads as empty /
    paused, so {"np":{}} (or a malformed one) folds the header away. */
 static void pc_link_apply_now_playing(const char *json)
 {
@@ -635,6 +635,9 @@ static void pc_link_apply_now_playing(const char *json)
     bool playing = (cJSON_IsNumber(p) && p->valueint != 0) || cJSON_IsTrue(p);
     LOG_I("pc now playing: '%s' / '%s' %s", title, artist, playing ? "playing" : "paused");
     hid_mouse_pc_media_set(title, artist, playing);
+    cJSON *v = cJSON_IsObject(np) ? cJSON_GetObjectItem(np, "v") : NULL;
+    if (cJSON_IsNumber(v))
+        hid_mouse_pc_volume_set(v->valueint);
     if (root)
         cJSON_Delete(root);
 }
@@ -661,6 +664,13 @@ void pc_link_apply_pending_tasks(void)
    subscribed to (ble_pc_link_svc.c, ADR-0022 §5) — no phone in between. Without
    the app running the request goes nowhere and the page keeps its "open the
    desktop app" line. */
+
+bool pc_link_send_volume(int percent)
+{
+    char json[16];
+    rt_snprintf(json, sizeof(json), "{\"vol\":%d}", percent);
+    return ble_pc_link_send(json);
+}
 
 void pc_link_request_tasks(void)
 {

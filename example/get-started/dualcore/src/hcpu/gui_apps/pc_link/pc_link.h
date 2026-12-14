@@ -106,6 +106,11 @@ void pc_link_post_tasks_json(const uint8_t *json, uint16_t len);
 void pc_link_post_now_playing_json(const uint8_t *json, uint16_t len);
 /** GUI thread (hid_mouse.c): the computer's now-playing for the media header. */
 void hid_mouse_pc_media_set(const char *title, const char *artist, bool playing);
+/** GUI thread (hid_mouse.c): the computer's system volume 0..100 ({"np":{"v"}}). */
+void hid_mouse_pc_volume_set(int percent);
+/** GUI thread: set the computer's system volume ({"vol":N} to the desktop app).
+    False when the app is not listening. */
+bool pc_link_send_volume(int percent);
 /** GUI thread (ui_handler): parse the newest posted list and notify the listener. */
 void pc_link_apply_pending_tasks(void);
 /** One listener (the bottom page) redrawn whenever the list changes. */
@@ -141,8 +146,8 @@ void pc_dictation_test_json(const char *json);
 /** Build the (hidden) "not connected" hint inside the watch-face screen. */
 void pc_touchpad_attach(lv_obj_t *face_container);
 void pc_touchpad_detach(void);
-/** Finger down on the bare face: computer connected → mouse-mode trackpad driving
-    it (returns true: hand the press over to it); otherwise a short "not connected"
+/** Short tap on the bare face: computer connected → mouse-mode trackpad driving
+    it (returns true); otherwise a short "not connected"
     hint (returns false). */
 bool pc_touchpad_show(void);
 void pc_touchpad_hide(void);

@@ -2,7 +2,7 @@
  * @file pc_touchpad.c
  * @brief Lite watch OS: tap the watch face → the computer touchpad.
  *
- * With a computer connected, a finger down on the bare face enters the regular mouse
+ * With a computer connected, a short tap on the bare face enters the regular mouse
  * mode (hid_mouse: trackpad + scroll-wheel ring + bottom-bar multitask), the same
  * layer the full OS opens from its bottom park tile, with BLE HID pointed straight
  * at the computer. It drops back to the face after the idle time set on the phone

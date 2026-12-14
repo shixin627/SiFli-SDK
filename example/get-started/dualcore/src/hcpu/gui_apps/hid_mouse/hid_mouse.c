@@ -4290,19 +4290,6 @@ static void dial_drag_state_reset(void)
  * @brief Main event callback for touch events
  * @param e Pointer to the event
  */
-#ifdef APP_WATCH_LITE_OS
-/* lite OS:手指一碰錶盤就叫出觸控板,同一根手指直接接手(founder 2026-12-05)。這顆
-   「召喚」按壓只移游標 —— 不點、不長按拖、不進滾輪,免得叫觸控板順手點到電腦。 */
-#define SUMMON_PRESS_WINDOW_MS 300
-static uint32_t s_summon_tick;
-static bool s_summon_armed;
-static bool s_summon_touch;
-void hid_mouse_lite_summon_press(void)
-{
-    s_summon_armed = true;
-    s_summon_tick = lv_tick_get();
-}
-#endif
 
 static void plain_event_cb(lv_event_t *e)
 {
@@ -4319,19 +4306,6 @@ static void plain_event_cb(lv_event_t *e)
         /* 側立中按下畫面=開側立圓盤(founder 2026-07-20 二改:按住=桌面圓盤現形、
            手腕比方向、放開=執行)。跳過一般 press 機制——不送 BLE HID touch、
            不 arm 手寫、不進 click 判定,這個 press 從頭到尾屬於圓盤。 */
-#ifdef APP_WATCH_LITE_OS
-        if (s_summon_armed)
-        {
-            s_summon_armed = false;
-            if (indev && lv_tick_elaps(s_summon_tick) <= SUMMON_PRESS_WINDOW_MS)
-            {
-                s_summon_touch = true;
-                lv_indev_get_point(indev, &s_pose_last);
-                LOG_I("summon press handed to trackpad");
-                break;
-            }
-        }
-#endif
         commu_web_control_touch(true); /* Actual control-area contact, not a mouse button. */
         if (bloc_dial_pose_touch_ready())
         {
@@ -4373,20 +4347,6 @@ static void plain_event_cb(lv_event_t *e)
     }
     case LV_EVENT_PRESSING:
     {
-#ifdef APP_WATCH_LITE_OS
-        if (s_summon_touch)
-        {
-            lv_point_t pp;
-            lv_indev_get_point(indev, &pp);
-            int dx = pp.x - s_pose_last.x;
-            int dy = pp.y - s_pose_last.y;
-            if (LV_MAX(LV_ABS(dx), LV_ABS(dy)) <= TOUCH_JUMP_REJECT_PX && (dx || dy) &&
-                !mouse_air_cursor_owned())
-                pad_cursor_move(dx, dy, 150);
-            s_pose_last = pp;
-            break;
-        }
-#endif
         if (s_pose_dial_touch)
         {
             /* 側立按住不動=圓盤(手腕比方向,bloc 積分);手指滑離起點超門檻=退出圓盤、轉觸控板
@@ -4525,14 +4485,6 @@ static void plain_event_cb(lv_event_t *e)
         bloc_press_free_move_set(false); /* 放開=停按住期間的 gyro 自由移動 */
         bloc_cursor_owner_reset(); /* 放開=互鎖歸零。不清的話 s_touch_cursor_owned 殘留會把
                                       handfree 飛鼠一路鎖到下次按下 */
-#ifdef APP_WATCH_LITE_OS
-        if (s_summon_touch)
-        {
-            s_summon_touch = false; /* 召喚那一下:放開=無事(不點) */
-            user_touching = false;
-            break;
-        }
-#endif
         if (s_hw_pull_active)
         {
             /* 拉出放開:commit 判定交給 follow_end(距離/快甩),跳過 click 判定 */
@@ -4591,9 +4543,6 @@ static void plain_event_cb(lv_event_t *e)
         break;
 
     case LV_EVENT_PRESS_LOST:
-#ifdef APP_WATCH_LITE_OS
-        s_summon_touch = false;
-#endif
         commu_web_control_touch(false);
         /* press 被搶（上層 UI 亮出 / 手指滑出）→ 沒有 RELEASED，必須在這裡收尾，否則
            s_hw_hold_armed / s_dial_drag 殘留會讓下次 PRESSING 走錯分支（founder 2026-07-16
@@ -10655,6 +10604,9 @@ static void media_vol_btn_cb(lv_event_t *e)
 static bool s_media_vol_dragging = false;
 /* 上一次真的送出去的值 + 時間,用來節流(拖曳每一格都送會塞滿 BLE)。 */
 static int s_media_vol_last_sent = -1;
+#ifdef APP_WATCH_LITE_OS
+static int s_media_vol_prev_value = -1; /* HID 退路:上一次送出的值,決定往上還往下 */
+#endif
 static uint32_t s_media_vol_last_tick = 0;
 #define MEDIA_VOL_SEND_MIN_MS 80
 /* 送出去、還在等對方把同一個值回報回來的那個值(-1 = 沒有待對帳的)。
@@ -10689,6 +10641,22 @@ static void media_vol_send(int value, bool force)
        原本這裡沒有遠端目標就直接 return,於是媒體頁切到「手機」那一頁時整條拉了沒反應
        (founder 2026-08-19:「我手錶媒體頁有一個是手機的,我調那邊的音量條手機不會有
        變化,但電腦是 OK 的」)——手機的音量一直有現成的路,只是這裡沒有接上去。 */
+#ifdef APP_WATCH_LITE_OS
+    /* lite:觸控板的媒體頁控制的是電腦 —— 絕對音量經 pc_link 給桌面 app({"vol":N})。
+       沒開 app 就退回 HID 音量鍵,一次一格往拖的方向走(HID 只有相對的上/下)。 */
+    {
+        int prev = s_media_vol_prev_value;
+        s_media_vol_prev_value = value;
+        if (!pc_link_send_volume(value) && prev >= 0 && value != prev)
+        {
+            s_media_vol_pending_echo = -1; /* 沒有 app 就不會有回聲 */
+            if (value > prev)
+                volume_up_through_hid();
+            else
+                volume_down_through_hid();
+        }
+    }
+#else
     if (ble_hid_mouse_app_route())
     {
         extern bool commu_send_media_volume(int percent);
@@ -10698,6 +10666,7 @@ static void media_vol_send(int value, bool force)
     {
         control_provider.bt_speaker_set_volume((uint8_t)value, true);
     }
+#endif
 }
 
 /* 觸控 x → 0..100。lv_bar 自己不處理拖曳(它是唯讀顯示元件),所以值要自己算 ——
@@ -10770,7 +10739,7 @@ void mouse_mode_handle_phone_volume(uint8_t percent)
 {
     if (percent > 100) return;
     if (!s_media_vol_slider || !lv_obj_is_valid(s_media_vol_slider)) return;
-    if (ble_hid_mouse_app_route()) return; /* 目標是電腦 → 這筆不是它的音量 */
+    if (!media_target_is_phone()) return; /* 目標是電腦(含 lite 觸控板)→ 這筆不是它的音量 */
     if (s_media_vol_dragging) return;      /* 手指還在上面,別跟使用者搶 */
     if (media_vol_echo_should_drop((int)percent)) return;
     if (!s_media_vol_calibrated)
@@ -10814,6 +10783,33 @@ void mouse_mode_handle_remote_volume(const char *device_id, int percent)
     media_vol_expand();
     s_media_vol_last_sent = percent; /* 這是電腦端的現況,不要再回送 */
 }
+
+#ifdef APP_WATCH_LITE_OS
+/* 電腦目前的系統音量(桌面 app 的 {"np":{…,"v":N}});媒體頁是懶建的,先記著。 */
+static int s_pc_volume = -1;
+
+/* GUI thread (pc_link.c):電腦的系統音量 → 校準音量條。規則同 0x19 的
+   mouse_mode_handle_remote_volume:第一筆只校準不展開、拖曳中不搶、丟掉在途舊值。 */
+void hid_mouse_pc_volume_set(int percent)
+{
+    if (percent < 0 || percent > 100) return;
+    s_pc_volume = percent;
+    if (!s_media_vol_slider || !lv_obj_is_valid(s_media_vol_slider)) return;
+    if (s_media_vol_dragging) return;
+    if (media_vol_echo_should_drop(percent)) return;
+    s_media_vol_last_sent = percent; /* 這是電腦的現況,不要再回送 */
+    s_media_vol_prev_value = percent;
+    if (!s_media_vol_calibrated)
+    {
+        s_media_vol_calibrated = true;
+        lv_bar_set_value(s_media_vol_slider, percent, LV_ANIM_OFF);
+        return;
+    }
+    if ((int)lv_bar_get_value(s_media_vol_slider) == percent) return;
+    lv_bar_set_value(s_media_vol_slider, percent, LV_ANIM_ON);
+    media_vol_expand();
+}
+#endif
 
 /* === 媒體內容 builder（曲名 + 上/播/下 + 音量）====================================
    2026-08-06 重構:同一份控制列現在有兩個使用者 —
@@ -11205,6 +11201,10 @@ static void media_center_ensure(void)
         lv_label_set_text(media_center_title_label,
                           s_media_now_title[0] ? s_media_now_title : "Media Title");
     media_center_update_play_icon(s_media_now_playing);
+#ifdef APP_WATCH_LITE_OS
+    if (s_pc_volume >= 0)
+        hid_mouse_pc_volume_set(s_pc_volume);
+#endif
 }
 
 /** 展開 / 收合。展開 = header 收起來、sheet 從 header 的矩形長到全螢幕。 */
