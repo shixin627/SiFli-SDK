@@ -364,6 +364,23 @@ extern "C"
            手錶在狀態改變時送,手機重連(登入)後補送一次目前狀態;手機斷線時自行視為 0。
            沒有回覆鍵。Keep in lockstep with WatchProtocol.kt/.swift SKAILINK_KEY_POINTER_BUSY. */
         KEY_POINTER_BUSY = 0x36,
+        /* ── 錶盤 widget 列(lite OS,ADR-0023):手機抓資料、截字、排序,手錶照樣板畫。
+           手機在 SET_PHONE_OS byte 1 宣告 capability bit 2 = 支援 widgets。
+           phone→watch (DOWNLINK) 0x37 整份覆蓋,≤ 1 KB,最多 6 張:
+             {"v":1,"seq":N,"now":<手機 epoch 秒>,"w":[
+               {"id":"gh","t":"stat","icon":"github","c":2,"title":"3 PR","sub":"main CI ✓",
+                "stale":900,"tap":"phone"},
+               {"id":"cal","t":"event","icon":"calendar","c":4,"title":"Design review",
+                "start":<epoch>,"end":<epoch>,"at":"14:30","stale":3600}]}
+             t = stat | event(未知的整張略過);icon 未知 = generic;c = 調色盤 0..7;
+             "now" 用來換算手錶 RTC 與真實 epoch 的差(手錶 RTC 存的是當地時間);
+             "at" = 手機排好的開始時間字串,超過 60 分鐘的行程顯示它;"w":[] = 清空。
+           watch→phone (UPLINK) 0x38:
+             {"req":1,"seq":N} 亮屏時資料超過 5 分鐘(距上次請求 ≥ 60 s)請手機重送;
+             {"tap":"<id>"}    使用者點了 tap:"phone" 的卡。
+           Keep in lockstep with WatchProtocol.kt/.swift SKAILINK_KEY_WIDGETS / _WIDGET_EVENT. ── */
+        KEY_WIDGETS = 0x37,
+        KEY_WIDGET_EVENT = 0x38,
     } SKAI_LINK_KEY;
 
     /* Dispatched from communicate_parse.c for cmd_id == SKAI_LINK_COMMAND_ID.

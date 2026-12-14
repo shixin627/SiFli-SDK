@@ -1,0 +1,10 @@
+from building import *
+
+cwd = GetCurrentDir()
+src = Glob('*.c')
+inc = [cwd]
+
+# lite OS only (ADR-0023): the face widget strip under the earth face's skyline.
+group = DefineGroup('App_watch_demo', src, depend = ['APP_WATCH_LITE_OS'], CPPPATH = inc)
+
+Return('group')

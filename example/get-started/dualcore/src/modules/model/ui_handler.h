@@ -278,6 +278,8 @@ extern "C"
            LVGL thread 呼叫,故走 msg 轉一手。 */
         LVGL_MSG_TYPE_WATCHFACE_SHAKE_OPEN_MOUSE,
         LVGL_MSG_TYPE_NOTIFICATION_REPLY,
+        /* 錶盤 widget 列(0x37)下行(lite OS):單槽 raw,GUI 端 face_widget_apply_pending()。 */
+        LVGL_MSG_TYPE_FACE_WIDGET_RAW,
     };
 
     typedef struct

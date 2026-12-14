@@ -50,6 +50,13 @@ void resolve_settings_config_command(uint8_t key, const uint8_t *pValue,
 
             SkaiWatchSys.phone_os_version = pValue[0];
             notification_reply_peer(true, pValue[0] == 2 && (pValue[1] & 0x02) != 0);
+#ifdef APP_WATCH_LITE_OS
+            {
+                /* Capability bit 2: the phone serves the face widget strip (ADR-0023). */
+                extern void face_widget_phone_caps(bool supported);
+                face_widget_phone_caps((pValue[1] & 0x04) != 0);
+            }
+#endif
             {
                 instruction_list_delivery_t delivery = {key, pValue, length, SET_CONFIG_COMMAND_ID};
                 instruction_list_submit_phone(&delivery);

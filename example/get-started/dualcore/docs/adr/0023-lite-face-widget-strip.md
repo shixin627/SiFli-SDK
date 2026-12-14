@@ -58,20 +58,27 @@
 **`KEY_WIDGETS = 0x37`,phone→watch(DOWNLINK)**,UTF-8 JSON,整份覆蓋(不做差分):
 
 ```json
-{"v":1,"seq":42,"w":[
+{"v":1,"seq":42,"now":1765698000,"w":[
   {"id":"gh","t":"stat","icon":"github","c":2,"title":"3 PR","sub":"main CI ✓",
    "stale":900,"tap":"detail",
    "items":[{"title":"fix: ble reconnect","sub":"SiFli-SDK #55"}]},
   {"id":"cal","t":"event","icon":"calendar","c":4,"title":"Design review",
-   "start":1765700000,"end":1765703600,"stale":3600,"tap":"phone"}
+   "start":1765700000,"end":1765703600,"at":"15:00","stale":3600,"tap":"phone"}
 ]}
 ```
 
+- `now`:手機送出當下的 epoch 秒。手錶 RTC 由 `KEY_TIME_SETTINGS` 以**當地時間欄位**設定,
+  `time()` 不一定是真實 epoch;手錶在收到時記下 `now - time()` 的差,之後用它換算倒數
+  (存進 `/widgets.json`,重開機後仍可用)。沒有 `now` 時差值視為 0。
+- `at`:手機排好的開始時間字串(時區由手機處理)。距開始超過 60 分鐘的行程顯示它,
+  60 分鐘內顯示手錶自算的「N 分後 / 即將開始 / 進行中 / 已結束」。
+
 - `seq`:手機每次內容變動 +1;手錶用它去重,並在請求時回報自己手上的版本。
 - `w` 的陣列順序就是翻頁順序(= 手機布局編輯器的順序)。`"w":[]` = 清空,widget 列隱藏。
-- `start` / `end`:Unix epoch 秒;手錶用自己的 RTC(已由手機對時)算相對時間。
+- `start` / `end`:Unix epoch 秒(手機時鐘);手錶用 RTC + `now` 換算出的差值算相對時間。
 - `stale`:秒;資料超過這麼久沒更新,手錶把卡片淡化並加「n 分前」。
 - `tap`:`detail`(手錶開詳細頁,畫 `items` 最多 3 筆)/ `phone`(送 tap 事件給手機)/ `none`。
+  P1 只實作 `phone`;`detail` 與 `items` 在 P3,P1 收到時當成 `none`。
 - 上限:最多 6 張卡、整份 ≤ 1 KB;字串由手機截斷(`title` ≤ 24 字元、`sub` ≤ 32 字元)。
   手錶照樣做長度防護,超過就截斷,不信任輸入。
 - 不認得的欄位略過、不認得的 `t` 整張跳過(前向相容)。
