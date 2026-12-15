@@ -49,6 +49,17 @@ void face_widget_tap(void);
 /** A long press on the strip: the card's action menu (timer reset + its "act" list). */
 void face_widget_long_press(void);
 
+/* Real-watch bench probes (TP_LATENCY_BENCH builds only, tp_bench.c 'w'). */
+int face_widget_bench_page(void);
+int face_widget_bench_check_page(void);
+bool face_widget_bench_detail_open(void);
+int face_widget_bench_detail_rows(void);
+int face_widget_bench_row_done(int r);
+bool face_widget_bench_row_point(int r, lv_point_t *p);
+bool face_widget_bench_close_point(lv_point_t *p);
+bool face_widget_bench_strip_point(lv_point_t *p);
+int face_widget_bench_toggles(void);
+
 #ifdef __cplusplus
 }
 #endif

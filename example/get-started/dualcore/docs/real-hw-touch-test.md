@@ -19,6 +19,13 @@ powershell -ExecutionPolicy Bypass -File _ui_stress.ps1
 `-StatusOnly` 只讀一次狀態,`-Rounds 3` 連跑三輪。一輪約 2 分鐘:拉下 / 收起通知欄
 60 次,再單擊錶盤一次。測觸控板延遲用 `_tp_diag.ps1`。
 
+測錶盤 widget 的勾選清單用 `_widget_check.ps1`(`-Rounds 3`):手錶自己把 widget 列滑到
+第一張勾選清單卡、點開詳細頁、把第一列勾起再取消、關閉頁面,每輪約 10 秒。錶盤上要先有
+一張勾選清單卡(在手機 app 用 AI 做一個)。通過條件:`opened=1`、第一列 `0->1->0`
+(或 `1->0->1`)、`toggles sent=2`、`closed=1`。手機端可用
+`adb logcat | grep "widget act 'toggle'"` 確認收到兩次。
+參考值(2026-12-15,0.1.207 + bench):3 / 3 通過,手機每輪收到 2 次 toggle 並重推卡片。
+
 4. **測完改回 `TP_LATENCY_BENCH 0`,重編並刷回正式版。** `release_lite.py` 會擋下
    開著測試模式的發版。
 

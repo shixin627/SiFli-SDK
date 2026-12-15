@@ -19,6 +19,10 @@
  * The status read carries heap / PSRAM image-heap levels, so a leak in the draw
  * path shows up as a falling "pa" (tools: project/hcpu/_ui_stress.ps1).
  *
+ * 'w' = face widget check list: swipe the strip to the first check list card, tap
+ * it (detail page), tap row 0 twice (tick, untick) and close the page; the status
+ * read reports each step (tools: project/hcpu/_widget_check.ps1).
+ *
  * Default 0: nothing here is compiled into a normal build.
  */
 #include <rtthread.h>
@@ -168,6 +172,185 @@ static bool ui_stress_read(lv_indev_data_t *data)
     return true;
 }
 
+/* ---- 'w': face widget check list ---- */
+#include "face_widget.h"
+
+#define WG_SWIPE_MS   250
+#define WG_TAP_MS     90
+#define WG_REST_MS    700
+#define WG_DETAIL_MS  2500 /* the phone answers {"detail"} with the full list */
+#define WG_MAX_SWIPES 6
+
+typedef enum
+{
+    WG_OFF,
+    WG_SWIPE,
+    WG_SWIPE_REST,
+    WG_OPEN,
+    WG_OPEN_REST,
+    WG_TICK,
+    WG_TICK_REST,
+    WG_UNTICK,
+    WG_UNTICK_REST,
+    WG_CLOSE,
+    WG_CLOSE_REST,
+    WG_DONE,
+    WG_FAIL,
+} wg_phase_t;
+
+static volatile bool s_wg_go;
+static wg_phase_t s_wg = WG_OFF;
+static uint32_t s_wg_t0;
+static int s_wg_swipes;
+static lv_point_t s_wg_pt;
+/* Results: page reached, detail opened, rows, row 0 before / after tick / after untick,
+   toggles sent by the tick + untick, page closed, where it failed (phase). */
+static int s_wg_page = -1, s_wg_open = -1, s_wg_rows = -1, s_wg_d0 = -1, s_wg_d1 = -1, s_wg_d2 = -1;
+static int s_wg_sent = -1, s_wg_closed = -1, s_wg_fail = 0;
+static int s_wg_toggles0;
+
+static void wg_phase(wg_phase_t p)
+{
+    s_wg = p;
+    s_wg_t0 = lv_tick_get();
+}
+
+static void wg_fail(void)
+{
+    s_wg_fail = (int)s_wg;
+    LOG_W("TPB widget check failed in phase %d", s_wg_fail);
+    wg_phase(WG_FAIL);
+}
+
+/* Finger at (x, y); a lift reports (0,0) like the FT3168 driver. */
+static void wg_finger(lv_indev_data_t *data, lv_coord_t x, lv_coord_t y, bool down)
+{
+    data->point.x = down ? x : 0;
+    data->point.y = down ? y : 0;
+    data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+/* A tap at s_wg_pt for WG_TAP_MS, then lift; true while the finger is (still) down. */
+static bool wg_tap(lv_indev_data_t *data, uint32_t el)
+{
+    wg_finger(data, s_wg_pt.x, s_wg_pt.y, el < WG_TAP_MS);
+    return el < WG_TAP_MS;
+}
+
+static bool widget_check_read(lv_indev_data_t *data)
+{
+    if (s_wg_go)
+    {
+        s_wg_go = false;
+        s_wg_swipes = 0;
+        s_wg_page = s_wg_open = s_wg_rows = s_wg_d0 = s_wg_d1 = s_wg_d2 = -1;
+        s_wg_sent = s_wg_closed = -1;
+        s_wg_fail = 0;
+        wg_phase(WG_SWIPE);
+        if (face_widget_bench_check_page() < 0 || !face_widget_bench_strip_point(&s_wg_pt))
+            wg_fail(); /* no check list card on the strip, or the face is not showing */
+    }
+    if (s_wg == WG_OFF || s_wg == WG_DONE || s_wg == WG_FAIL)
+        return false;
+
+    lv_disp_trig_activity(NULL);
+    uint32_t el = lv_tick_get() - s_wg_t0;
+    switch (s_wg)
+    {
+    case WG_SWIPE:
+        if (face_widget_bench_page() == face_widget_bench_check_page())
+        {
+            s_wg_page = face_widget_bench_page();
+            wg_phase(WG_OPEN);
+            wg_finger(data, 0, 0, false);
+            break;
+        }
+        if (s_wg_swipes >= WG_MAX_SWIPES)
+        {
+            wg_fail();
+            break;
+        }
+        {
+            /* Leftward drag across the strip: next card. */
+            int off = (int)(200 * LV_MIN(el, WG_SWIPE_MS) / WG_SWIPE_MS);
+            wg_finger(data, (lv_coord_t)(s_wg_pt.x + 100 - off), s_wg_pt.y, el < WG_SWIPE_MS);
+        }
+        if (el >= WG_SWIPE_MS)
+        {
+            s_wg_swipes++;
+            wg_phase(WG_SWIPE_REST);
+        }
+        break;
+    case WG_SWIPE_REST:
+        wg_finger(data, 0, 0, false);
+        if (el >= WG_REST_MS)
+            wg_phase(WG_SWIPE);
+        break;
+    case WG_OPEN:
+        if (!wg_tap(data, el))
+            wg_phase(WG_OPEN_REST);
+        break;
+    case WG_OPEN_REST:
+        wg_finger(data, 0, 0, false);
+        if (el >= WG_DETAIL_MS)
+        {
+            s_wg_open = face_widget_bench_detail_open();
+            s_wg_rows = face_widget_bench_detail_rows();
+            s_wg_d0 = face_widget_bench_row_done(0);
+            s_wg_toggles0 = face_widget_bench_toggles();
+            if (s_wg_open != 1 || s_wg_rows < 1 || !face_widget_bench_row_point(0, &s_wg_pt))
+                wg_fail();
+            else
+                wg_phase(WG_TICK);
+        }
+        break;
+    case WG_TICK:
+        if (!wg_tap(data, el))
+            wg_phase(WG_TICK_REST);
+        break;
+    case WG_TICK_REST:
+        wg_finger(data, 0, 0, false);
+        if (el >= WG_REST_MS)
+        {
+            s_wg_d1 = face_widget_bench_row_done(0);
+            (void)face_widget_bench_row_point(0, &s_wg_pt);
+            wg_phase(WG_UNTICK);
+        }
+        break;
+    case WG_UNTICK:
+        if (!wg_tap(data, el))
+            wg_phase(WG_UNTICK_REST);
+        break;
+    case WG_UNTICK_REST:
+        wg_finger(data, 0, 0, false);
+        if (el >= WG_REST_MS)
+        {
+            s_wg_d2 = face_widget_bench_row_done(0);
+            s_wg_sent = face_widget_bench_toggles() - s_wg_toggles0;
+            if (!face_widget_bench_close_point(&s_wg_pt))
+                wg_fail();
+            else
+                wg_phase(WG_CLOSE);
+        }
+        break;
+    case WG_CLOSE:
+        if (!wg_tap(data, el))
+            wg_phase(WG_CLOSE_REST);
+        break;
+    default: /* WG_CLOSE_REST */
+        wg_finger(data, 0, 0, false);
+        if (el >= WG_REST_MS)
+        {
+            s_wg_closed = !face_widget_bench_detail_open();
+            LOG_W("TPB widget check page=%d open=%d rows=%d done %d->%d->%d sent=%d closed=%d",
+                  s_wg_page, s_wg_open, s_wg_rows, s_wg_d0, s_wg_d1, s_wg_d2, s_wg_sent, s_wg_closed);
+            wg_phase(WG_DONE);
+        }
+        break;
+    }
+    return true;
+}
+
 static void phase(tpb_phase_t p)
 {
     s_phase = p;
@@ -299,7 +482,7 @@ static void bench_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
         if (lv_top_panel_mouse_mode())
             pc_touchpad_bench_leave();
     }
-    if (!ui_stress_read(data))
+    if (!widget_check_read(data) && !ui_stress_read(data))
         (void)bench_read(data);
 }
 
@@ -311,6 +494,8 @@ void tp_bench_cmd(uint8_t cmd)
         s_leave = true;
     else if (cmd == 'u')
         s_ui_go = true;
+    else if (cmd == 'w')
+        s_wg_go = true;
     LOG_W("TPB cmd %c", cmd);
 }
 
@@ -356,6 +541,15 @@ int tp_bench_status(char *buf, int cap)
                          (unsigned long)app_image_psram_memheap.available_size,
                          (unsigned long)s_psram_min, s_defer_max, (int)s_ui, s_ui_cycle,
                          s_ui_opened, s_ui_closed, s_ui_tap);
+    }
+    if (n > 0 && n < cap)
+    {
+        n--; /* overwrite the closing brace */
+        n += rt_snprintf(buf + n, cap - n,
+                         ",\"wg\":%d,\"wp\":%d,\"wo\":%d,\"wr\":%d,\"w0\":%d,\"w1\":%d,\"w2\":%d,"
+                         "\"ws\":%d,\"wc\":%d,\"wf\":%d}",
+                         (int)s_wg, s_wg_page, s_wg_open, s_wg_rows, s_wg_d0, s_wg_d1, s_wg_d2,
+                         s_wg_sent, s_wg_closed, s_wg_fail);
     }
     return n;
 }
