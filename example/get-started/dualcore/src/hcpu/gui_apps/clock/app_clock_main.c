@@ -1430,7 +1430,13 @@ static void face_swipe_catcher_cb(lv_event_t *e)
     else if (code == LV_EVENT_LONG_PRESSED)
     {
 #ifdef APP_WATCH_LITE_OS
-        /* lite 沒有滑鼠 app(觸控板取代它),長按+搖晃不 arm。 */
+        /* lite 沒有滑鼠 app(觸控板取代它),長按+搖晃不 arm。在 widget 列上
+           按住不動 = 那張卡的動作選單(ADR-0024 §4);放開時不再算點擊。 */
+        if (s_face_widget_hit && !s_face_swipe_locked && tap_candidate)
+        {
+            tap_candidate = false;
+            face_widget_long_press();
+        }
         return;
 #endif
         /* 按住不動到長按 = 意圖不是滑動 → 開始聽「水平左右搖兩下」。

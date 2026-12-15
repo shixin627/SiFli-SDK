@@ -937,6 +937,14 @@ bool commu_send_widget_tap(const char *id)
     return commu_send_string(SKAI_LINK_COMMAND_ID, KEY_WIDGET_EVENT, json);
 }
 
+bool commu_send_widget_json(const char *json)
+{
+    /* face_widget builds these from validated ids only ({"act":..,"w":..}). */
+    if (json == NULL || json[0] != '{' || strlen(json) > 96)
+        return false;
+    return commu_send_string(SKAI_LINK_COMMAND_ID, KEY_WIDGET_EVENT, json);
+}
+
 void commu_web_control_active(bool active)
 {
     rt_mutex_take(&s_web_control_mutex, RT_WAITING_FOREVER);
