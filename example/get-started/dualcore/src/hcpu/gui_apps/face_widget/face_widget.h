@@ -3,7 +3,8 @@
  *
  * The phone fetches the data (calendar, GitHub...), trims it and decides the order;
  * the watch only draws a few fixed templates and pages them with a horizontal swipe.
- * Payload: KEY_WIDGETS 0x37 (communicate_parse_skailink.h).
+ * Payload: KEY_WIDGETS 0x37 (communicate_parse_skailink.h); templates, actions and the
+ * v2 single-card ops: ADR-0024.
  */
 #ifndef FACE_WIDGET_H
 #define FACE_WIDGET_H
@@ -45,6 +46,8 @@ void face_widget_drag_update(lv_coord_t dx);
 void face_widget_drag_end(void);
 /** A tap that landed on the strip (never opens the touchpad). */
 void face_widget_tap(void);
+/** A long press on the strip: the card's action menu (timer reset + its "act" list). */
+void face_widget_long_press(void);
 
 #ifdef __cplusplus
 }

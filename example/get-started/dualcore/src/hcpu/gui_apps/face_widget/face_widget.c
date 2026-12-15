@@ -1,11 +1,13 @@
 /*
- * face_widget — the widget strip under the earth face's skyline (lite OS, ADR-0023).
+ * face_widget — the widget strip under the earth face's skyline (lite OS, ADR-0023,
+ * templates / actions / wire v2 per ADR-0024).
  *
  * Threads: face_widget_post_json() / face_widget_phone_caps() run on the BLE side;
  * everything else runs on the GUI thread (the post hands the payload over through a
- * single slot + LVGL_MSG_TYPE_FACE_WIDGET_RAW, like pc_link's task list).
+ * single slot + LVGL_MSG_TYPE_FACE_WIDGET_RAW, like pc_link's task list). The timer
+ * alarm runs on the soft-timer thread and only buzzes.
  *
- * The last payload is kept in FW_FILE so the strip survives a reboot or a dropped
+ * The current cards are kept in FW_FILE so the strip survives a reboot or a dropped
  * phone; a card older than its "stale" seconds is dimmed.
  */
 #include <rtthread.h>
@@ -21,6 +23,7 @@
 #include "ui_helper.h"
 #include "lv_ext_resource_manager.h"
 #include "watch_global_data.h"
+#include "skai/skai_haptic.h"
 #ifndef BSP_USING_PC_SIMULATOR
 #include <dfs_posix.h>
 #include "communicate_task.h"
@@ -37,10 +40,14 @@
 #define FW_TITLE_CP 24   /* code points */
 #define FW_SUB_CP 32
 #define FW_AT_CP 8
+#define FW_MAX_GAUGES 3
+#define FW_GAUGE_LBL_CP 4
+#define FW_MAX_ACTS 4
+#define FW_ACT_LBL_CP 6
 /* Bench switch (like TP_LATENCY_BENCH): 1 = when no widget data exists, show the
-   three demo cards at boot without saving them — the watch build has no MSH, so
-   this is how the strip is checked on hardware before the phone side exists.
-   Must be 0 in anything that is committed / released. */
+   demo cards at boot without saving them — the watch build has no MSH, so this is
+   how the strip is checked on hardware without the phone. Must be 0 in anything
+   that is committed / released. */
 #ifndef FACE_WIDGET_DEMO
 #define FACE_WIDGET_DEMO 0
 #endif
@@ -51,11 +58,11 @@
 /* ---- refresh requests ---- */
 #define FW_REQ_AGE_S 300     /* ask only when our data is older than this */
 #define FW_REQ_GAP_S 60      /* and never more often than this */
+#define FW_MENU_IDLE_MS 10000 /* an untouched action menu closes itself */
 
 /* ---- geometry: below the skyline of a 466x466 round screen. Card y 352..424:
    the bottom edge's straight part (x +-116) and its rounded corners stay inside
-   the circle (half-chord ~133 px at y 424; corner tip ~230 px from the centre).
-   TODO(hw): check against the earth picture's skyline on the watch. ---- */
+   the circle (half-chord ~133 px at y 424; corner tip ~230 px from the centre). ---- */
 #define FW_CARD_W 280
 #define FW_CARD_H 72
 #define FW_CARD_R 24 /* the notification card's 80 px corner at 252 px tall, scaled */
@@ -63,6 +70,8 @@
 #define FW_STRIP_BOTTOM 30 /* screen bottom -> strip bottom */
 #define FW_HIT_MARGIN 8
 #define FW_ICON_D 44
+#define FW_BAR_H 3
+#define FW_GAUGE_D 42
 
 /* ---- the notification card's glass look (message_widget_bg, 442x252), measured
    from its alpha: a white overlay — 1 px rim at ~63 %, an inner glow fading from
@@ -84,11 +93,18 @@ static const struct
     {11, 3, 9},  /* px 11-13 (19, 17, 14) */
 };
 
+/* Wire "t" values (ADR-0024 §2). Unknown ones are skipped. */
 typedef enum
 {
     FW_T_STAT = 0,
     FW_T_EVENT,
+    FW_T_STATUS,
+    FW_T_TIMER,
+    FW_T_GAUGE,
+    FW_T_MEDIA,
 } fw_type_t;
+
+static const char *const s_type_names[] = {"stat", "event", "status", "timer", "gauge", "media"};
 
 typedef enum
 {
@@ -98,7 +114,27 @@ typedef enum
     FW_ICON_CHECK,
     FW_ICON_X,
     FW_ICON_DOT,
+    FW_ICON_TIMER,
+    FW_ICON_MUSIC,
+    FW_ICON_WEATHER,
+    FW_ICON_CPU,
 } fw_icon_t;
+
+static const char *const s_icon_names[] = {"",      "github", "calendar", "check",   "x",
+                                           "dot",   "timer",  "music",    "weather", "cpu"};
+
+typedef struct
+{
+    char label[FW_GAUGE_LBL_CP * 4 + 1];
+    uint16_t permille; /* 0..1000 */
+    uint8_t color;
+} fw_gauge_t;
+
+typedef struct
+{
+    char id[FW_ID_MAX + 1];
+    char label[FW_ACT_LBL_CP * 4 + 1];
+} fw_act_t;
 
 typedef struct
 {
@@ -106,24 +142,34 @@ typedef struct
     uint8_t type;  /* fw_type_t */
     uint8_t icon;  /* fw_icon_t */
     uint8_t color; /* palette index */
-    bool tap_phone;
+    bool tap_phone; /* v1 "tap":"phone" */
+    bool playing;   /* media */
+    uint8_t n_gauge;
+    uint8_t n_act;
     char title[FW_TITLE_CP * 4 + 1];
     char sub[FW_SUB_CP * 4 + 1];
     char at[FW_AT_CP * 4 + 1];
-    uint32_t start; /* epoch s (phone clock); 0 = none */
-    uint32_t end;
+    uint32_t start;   /* event: epoch s (phone clock); 0 = none */
+    uint32_t end;     /* event end / timer: running until (phone clock), 0 = not running */
+    uint32_t dur;     /* timer: preset s; media: track length s */
+    uint32_t left;    /* timer: s left while paused (0 = not paused) */
+    uint32_t pos;     /* media: position s at `obs` */
+    uint32_t obs;     /* media: phone epoch when `pos` was observed */
     uint32_t stale_s; /* 0 = never stale */
+    fw_gauge_t gauge[FW_MAX_GAUGES];
+    fw_act_t act[FW_MAX_ACTS];
 } fw_card_t;
 
 /* ---- data (GUI thread) ---- */
 static fw_card_t s_cards[FW_MAX_CARDS];
+static fw_card_t s_tmp[FW_MAX_CARDS]; /* parse scratch: too big for the stack */
 static uint8_t s_count;
-static uint32_t s_seq;
-static bool s_have;        /* a payload was received / loaded */
-static uint32_t s_rx_time; /* watch time() when it arrived */
+static uint32_t s_seq;      /* seq of the last full payload; 0 after a put/del */
+static bool s_have;         /* a payload was received / loaded */
+static uint32_t s_rx_time;  /* watch time() when it arrived */
 static int32_t s_clock_off; /* phone epoch - watch time() */
 static uint32_t s_last_req;
-static bool s_loaded;      /* FW_FILE read once */
+static bool s_loaded;       /* FW_FILE read once */
 
 /* ---- BLE -> GUI ---- */
 static char *s_pending;
@@ -135,11 +181,22 @@ static lv_obj_t *s_strip;
 static lv_obj_t *s_track;
 static lv_obj_t *s_card[FW_MAX_CARDS];
 static lv_obj_t *s_sub_lbl[FW_MAX_CARDS];
+static lv_obj_t *s_bar[FW_MAX_CARDS]; /* timer / media progress fill */
 static lv_obj_t *s_dot[FW_MAX_CARDS];
+static lv_timer_t *s_ticker;          /* 1 Hz while a timer runs / media plays */
 static uint8_t s_page;
 static lv_coord_t s_drag_base;
 static lv_coord_t s_drag_dx; /* last drag offset seen */
 static lv_coord_t s_drag_vx; /* its change over the last indev read (flick speed) */
+
+/* ---- action menu (GUI thread) ---- */
+static lv_obj_t *s_menu;
+static lv_timer_t *s_menu_timer;
+static char s_menu_card[FW_ID_MAX + 1];
+
+/* ---- timer alarm (soft timer thread) ---- */
+static struct rt_timer s_alarm;
+static bool s_alarm_inited;
 
 static const uint32_t s_palette[8] = {
     0x8E8E93, /* 0 gray   */
@@ -155,6 +212,12 @@ static const uint32_t s_palette[8] = {
 static uint32_t watch_now(void)
 {
     return (uint32_t)time(NULL);
+}
+
+/* Now on the phone's clock: every epoch in a payload is the phone's. */
+static int64_t phone_now(void)
+{
+    return (int64_t)watch_now() + s_clock_off;
 }
 
 /* ======================================================================== */
@@ -201,6 +264,15 @@ static uint32_t json_u32(const cJSON *obj, const char *name)
     return (uint32_t)it->valuedouble;
 }
 
+/* 0..1 -> 0..1000; anything else clamps. */
+static uint16_t json_permille(const cJSON *obj, const char *name)
+{
+    const cJSON *it = cJSON_GetObjectItem(obj, name);
+    if (!cJSON_IsNumber(it) || !(it->valuedouble > 0))
+        return 0;
+    return it->valuedouble >= 1.0 ? 1000 : (uint16_t)(it->valuedouble * 1000.0 + 0.5);
+}
+
 static bool id_ok(const char *id)
 {
     size_t n = id ? strlen(id) : 0;
@@ -216,88 +288,220 @@ static bool id_ok(const char *id)
     return true;
 }
 
-static uint8_t icon_from(const char *s)
+static int name_index(const char *s, const char *const *names, int count)
 {
-    if (s == NULL)
-        return FW_ICON_GENERIC;
-    if (strcmp(s, "github") == 0)
-        return FW_ICON_GITHUB;
-    if (strcmp(s, "calendar") == 0)
-        return FW_ICON_CALENDAR;
-    if (strcmp(s, "check") == 0)
-        return FW_ICON_CHECK;
-    if (strcmp(s, "x") == 0)
-        return FW_ICON_X;
-    if (strcmp(s, "dot") == 0)
-        return FW_ICON_DOT;
-    return FW_ICON_GENERIC;
+    if (s != NULL)
+        for (int i = 0; i < count; i++)
+            if (strcmp(s, names[i]) == 0)
+                return i;
+    return -1;
 }
 
-/* Fill `out` from one payload object ({"v","seq","now","w"}). False = shape wrong,
-   keep what we have. Unknown card types are skipped (forward compatible). */
-static bool parse_payload(const cJSON *root, fw_card_t *out, uint8_t *count, uint32_t *seq,
-                          uint32_t *phone_now)
+#define ARRAY_LEN(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+/* One card object -> `c`. False = not a card we can draw (skipped). */
+static bool parse_card(const cJSON *w, fw_card_t *c)
 {
-    const cJSON *list = cJSON_GetObjectItem(root, "w");
-    if (!cJSON_IsObject(root) || !cJSON_IsArray(list))
+    const char *id = json_str(w, "id");
+    int t = name_index(json_str(w, "t"), s_type_names, ARRAY_LEN(s_type_names));
+    if (!cJSON_IsObject(w) || t < 0 || !id_ok(id))
         return false;
-    *seq = json_u32(root, "seq");
-    *phone_now = json_u32(root, "now");
+    memset(c, 0, sizeof(*c));
+    c->type = (uint8_t)t;
+    strcpy(c->id, id); /* id_ok: <= FW_ID_MAX */
+    int icon = name_index(json_str(w, "icon"), s_icon_names, ARRAY_LEN(s_icon_names));
+    c->icon = (uint8_t)(icon < 0 ? FW_ICON_GENERIC : icon);
+    c->color = (uint8_t)(json_u32(w, "c") & 7u);
+    const char *tap = json_str(w, "tap");
+    c->tap_phone = tap != NULL && strcmp(tap, "phone") == 0;
+    utf8_copy(c->title, sizeof(c->title), json_str(w, "title"), FW_TITLE_CP);
+    utf8_copy(c->sub, sizeof(c->sub), json_str(w, "sub"), FW_SUB_CP);
+    utf8_copy(c->at, sizeof(c->at), json_str(w, "at"), FW_AT_CP);
+    c->start = json_u32(w, "start");
+    c->end = json_u32(w, "end");
+    c->dur = json_u32(w, "dur");
+    c->left = json_u32(w, "left");
+    c->pos = json_u32(w, "pos");
+    c->obs = json_u32(w, "obs");
+    c->playing = cJSON_IsTrue(cJSON_GetObjectItem(w, "play")) || json_u32(w, "play") != 0;
+    c->stale_s = json_u32(w, "stale");
+
+    const cJSON *g = NULL;
+    cJSON_ArrayForEach(g, cJSON_GetObjectItem(w, "g"))
+    {
+        if (c->n_gauge >= FW_MAX_GAUGES)
+            break;
+        if (!cJSON_IsObject(g))
+            continue;
+        fw_gauge_t *o = &c->gauge[c->n_gauge++];
+        utf8_copy(o->label, sizeof(o->label), json_str(g, "l"), FW_GAUGE_LBL_CP);
+        o->permille = json_permille(g, "f");
+        o->color = (uint8_t)(json_u32(g, "c") & 7u);
+    }
+    const cJSON *a = NULL;
+    cJSON_ArrayForEach(a, cJSON_GetObjectItem(w, "act"))
+    {
+        if (c->n_act >= FW_MAX_ACTS)
+            break;
+        const char *aid = json_str(a, "id");
+        if (!cJSON_IsObject(a) || !id_ok(aid))
+            continue;
+        fw_act_t *o = &c->act[c->n_act++];
+        strcpy(o->id, aid);
+        utf8_copy(o->label, sizeof(o->label), json_str(a, "label"), FW_ACT_LBL_CP);
+        if (o->label[0] == '\0')
+            strcpy(o->label, o->id);
+    }
+    if (c->type == FW_T_GAUGE && c->n_gauge == 0)
+        return false;
+    if (c->type == FW_T_TIMER && c->dur == 0)
+        return false;
+    return true;
+}
+
+/* The "w" array -> out[]. False = shape wrong. */
+static bool parse_cards(const cJSON *list, fw_card_t *out, uint8_t *count)
+{
+    if (!cJSON_IsArray(list))
+        return false;
     uint8_t n = 0;
     const cJSON *w = NULL;
     cJSON_ArrayForEach(w, list)
     {
         if (n >= FW_MAX_CARDS)
             break;
-        const char *t = json_str(w, "t");
-        const char *id = json_str(w, "id");
-        if (!cJSON_IsObject(w) || t == NULL || !id_ok(id))
-            continue;
-        fw_card_t *c = &out[n];
-        memset(c, 0, sizeof(*c));
-        if (strcmp(t, "stat") == 0)
-            c->type = FW_T_STAT;
-        else if (strcmp(t, "event") == 0)
-            c->type = FW_T_EVENT;
-        else
-            continue;
-        strcpy(c->id, id); /* id_ok: <= FW_ID_MAX */
-        c->icon = icon_from(json_str(w, "icon"));
-        c->color = (uint8_t)(json_u32(w, "c") & 7u);
-        const char *tap = json_str(w, "tap");
-        c->tap_phone = tap != NULL && strcmp(tap, "phone") == 0;
-        utf8_copy(c->title, sizeof(c->title), json_str(w, "title"), FW_TITLE_CP);
-        utf8_copy(c->sub, sizeof(c->sub), json_str(w, "sub"), FW_SUB_CP);
-        utf8_copy(c->at, sizeof(c->at), json_str(w, "at"), FW_AT_CP);
-        c->start = json_u32(w, "start");
-        c->end = json_u32(w, "end");
-        c->stale_s = json_u32(w, "stale");
-        n++;
+        if (parse_card(w, &out[n]))
+            n++;
     }
     *count = n;
     return true;
 }
 
+static int find_card(const char *id)
+{
+    for (int i = 0; i < s_count; i++)
+        if (strcmp(s_cards[i].id, id) == 0)
+            return i;
+    return -1;
+}
+
+/* A timer runs on the watch: the phone's copy only carries the preset, so a card
+   that comes back with the same id and preset keeps its running / paused state. */
+static void keep_timer_state(fw_card_t *incoming)
+{
+    if (incoming->type != FW_T_TIMER || incoming->end != 0 || incoming->left != 0)
+        return;
+    int i = find_card(incoming->id);
+    if (i >= 0 && s_cards[i].type == FW_T_TIMER && s_cards[i].dur == incoming->dur)
+    {
+        incoming->end = s_cards[i].end;
+        incoming->left = s_cards[i].left;
+    }
+}
+
 /* ======================================================================== */
-/* Persistence: {"rx":<watch time>,"off":<clock offset>,"p":<payload>}      */
+/* Persistence: {"rx":<watch time>,"off":<clock offset>,"p":{"v":2,..,"w":[]}} */
 /* ======================================================================== */
 
-static void save_file(const char *payload)
+static void add_u32(cJSON *o, const char *name, uint32_t v)
 {
-#ifndef BSP_USING_PC_SIMULATOR
-    int fd = open(FW_FILE_TMP, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0666);
-    if (fd < 0)
+    if (v != 0)
+        cJSON_AddNumberToObject(o, name, (double)v);
+}
+
+static void add_str(cJSON *o, const char *name, const char *v)
+{
+    if (v[0] != '\0')
+        cJSON_AddStringToObject(o, name, v);
+}
+
+static cJSON *card_to_json(const fw_card_t *c)
+{
+    cJSON *w = cJSON_CreateObject();
+    if (w == NULL)
+        return NULL;
+    cJSON_AddStringToObject(w, "id", c->id);
+    cJSON_AddStringToObject(w, "t", s_type_names[c->type]);
+    add_str(w, "icon", s_icon_names[c->icon]);
+    add_u32(w, "c", c->color);
+    if (c->tap_phone)
+        cJSON_AddStringToObject(w, "tap", "phone");
+    add_str(w, "title", c->title);
+    add_str(w, "sub", c->sub);
+    add_str(w, "at", c->at);
+    add_u32(w, "start", c->start);
+    add_u32(w, "end", c->end);
+    add_u32(w, "dur", c->dur);
+    add_u32(w, "left", c->left);
+    add_u32(w, "pos", c->pos);
+    add_u32(w, "obs", c->obs);
+    if (c->playing)
+        cJSON_AddNumberToObject(w, "play", 1);
+    add_u32(w, "stale", c->stale_s);
+    if (c->n_gauge)
     {
-        LOG_W("save: open failed");
+        cJSON *arr = cJSON_AddArrayToObject(w, "g");
+        for (uint8_t i = 0; arr && i < c->n_gauge; i++)
+        {
+            cJSON *g = cJSON_CreateObject();
+            if (g == NULL)
+                break;
+            cJSON_AddStringToObject(g, "l", c->gauge[i].label);
+            cJSON_AddNumberToObject(g, "f", c->gauge[i].permille / 1000.0);
+            add_u32(g, "c", c->gauge[i].color);
+            cJSON_AddItemToArray(arr, g);
+        }
+    }
+    if (c->n_act)
+    {
+        cJSON *arr = cJSON_AddArrayToObject(w, "act");
+        for (uint8_t i = 0; arr && i < c->n_act; i++)
+        {
+            cJSON *a = cJSON_CreateObject();
+            if (a == NULL)
+                break;
+            cJSON_AddStringToObject(a, "id", c->act[i].id);
+            cJSON_AddStringToObject(a, "label", c->act[i].label);
+            cJSON_AddItemToArray(arr, a);
+        }
+    }
+    return w;
+}
+
+static void save_state(void)
+{
+#if !defined(BSP_USING_PC_SIMULATOR) && !FACE_WIDGET_DEMO
+    cJSON *root = cJSON_CreateObject();
+    cJSON *p = root ? cJSON_AddObjectToObject(root, "p") : NULL;
+    cJSON *list = p ? cJSON_AddArrayToObject(p, "w") : NULL;
+    if (list == NULL)
+    {
+        cJSON_Delete(root);
         return;
     }
-    char head[48];
-    int hn = rt_snprintf(head, sizeof(head), "{\"rx\":%u,\"off\":%d,\"p\":", (unsigned)s_rx_time,
-                         (int)s_clock_off);
-    size_t pn = strlen(payload);
-    bool ok = write(fd, head, hn) == hn && write(fd, payload, pn) == (int)pn &&
-              write(fd, "}", 1) == 1;
-    close(fd);
+    cJSON_AddNumberToObject(root, "rx", (double)s_rx_time);
+    cJSON_AddNumberToObject(root, "off", (double)s_clock_off);
+    cJSON_AddNumberToObject(p, "v", 2);
+    cJSON_AddNumberToObject(p, "seq", (double)s_seq);
+    for (uint8_t i = 0; i < s_count; i++)
+    {
+        cJSON *w = card_to_json(&s_cards[i]);
+        if (w != NULL)
+            cJSON_AddItemToArray(list, w);
+    }
+    char *text = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (text == NULL)
+    {
+        LOG_W("save: out of memory");
+        return;
+    }
+    int fd = open(FW_FILE_TMP, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0666);
+    size_t n = strlen(text);
+    bool ok = fd >= 0 && write(fd, text, n) == (int)n;
+    if (fd >= 0)
+        close(fd);
+    cJSON_free(text);
     if (!ok)
     {
         LOG_W("save: write failed");
@@ -307,8 +511,6 @@ static void save_file(const char *payload)
     unlink(FW_FILE); /* FatFs rename does not replace */
     if (rename(FW_FILE_TMP, FW_FILE) != 0)
         LOG_W("save: rename failed");
-#else
-    (void)payload;
 #endif
 }
 
@@ -318,7 +520,8 @@ static void load_file(void)
     int fd = open(FW_FILE, O_RDONLY | O_BINARY);
     if (fd < 0)
         return; /* nothing saved yet */
-    const size_t cap = FW_JSON_MAX + 64;
+    /* The saved state re-serialises up to 6 full cards: bigger than one payload. */
+    const size_t cap = 4096;
     char *buf = (char *)rt_malloc(cap + 1);
     if (buf == NULL)
     {
@@ -335,25 +538,98 @@ static void load_file(void)
     buf[n] = '\0';
     cJSON *root = cJSON_Parse(buf);
     rt_free(buf);
-    uint32_t seq, phone_now;
+    const cJSON *p = cJSON_GetObjectItem(root, "p");
     uint8_t count;
-    static fw_card_t tmp[FW_MAX_CARDS];
-    if (root != NULL && parse_payload(cJSON_GetObjectItem(root, "p"), tmp, &count, &seq, &phone_now))
+    if (root != NULL && parse_cards(cJSON_GetObjectItem(p, "w"), s_tmp, &count))
     {
-        memcpy(s_cards, tmp, sizeof(s_cards));
+        memcpy(s_cards, s_tmp, sizeof(s_cards));
         s_count = count;
-        s_seq = seq;
+        s_seq = json_u32(p, "seq");
         s_rx_time = json_u32(root, "rx");
         const cJSON *off = cJSON_GetObjectItem(root, "off");
         s_clock_off = cJSON_IsNumber(off) ? (int32_t)off->valuedouble : 0;
         s_have = true;
-        LOG_I("loaded %d card(s), seq %u", count, (unsigned)seq);
+        LOG_I("loaded %d card(s), seq %u", count, (unsigned)s_seq);
     }
     else
     {
         LOG_W("saved file unreadable, ignored");
     }
     cJSON_Delete(root);
+#endif
+}
+
+/* ======================================================================== */
+/* Timer                                                                    */
+/* ======================================================================== */
+
+/* Seconds left on a timer card (dur when idle, 0 when done). */
+static int64_t timer_left(const fw_card_t *c)
+{
+    if (c->end != 0)
+    {
+        int64_t d = (int64_t)c->end - phone_now();
+        return d > 0 ? d : 0;
+    }
+    return c->left != 0 ? c->left : c->dur;
+}
+
+static bool timer_running(const fw_card_t *c)
+{
+    return c->type == FW_T_TIMER && c->end != 0 && timer_left(c) > 0;
+}
+
+static void alarm_fire(void *arg)
+{
+    (void)arg;
+    /* Soft-timer thread. The face redraws "時間到" itself on its next tick. */
+    skai_haptic_vibrate(2); /* alert */
+    LOG_I("timer done");
+}
+
+/* Arm the buzz for the soonest running timer (the GUI may be asleep then). */
+static void alarm_rearm(void)
+{
+    if (!s_alarm_inited)
+    {
+        rt_timer_init(&s_alarm, "fw_alarm", alarm_fire, RT_NULL, 1,
+                      RT_TIMER_FLAG_ONE_SHOT | RT_TIMER_FLAG_SOFT_TIMER);
+        s_alarm_inited = true;
+    }
+    rt_timer_stop(&s_alarm);
+    int64_t soonest = 0;
+    for (uint8_t i = 0; i < s_count; i++)
+        if (timer_running(&s_cards[i]))
+        {
+            int64_t left = timer_left(&s_cards[i]);
+            if (soonest == 0 || left < soonest)
+                soonest = left;
+        }
+    if (soonest > 0)
+    {
+        rt_tick_t ticks = (rt_tick_t)(soonest * RT_TICK_PER_SECOND);
+        rt_timer_control(&s_alarm, RT_TIMER_CTRL_SET_TIME, &ticks);
+        rt_timer_start(&s_alarm);
+    }
+}
+
+/* ======================================================================== */
+/* Phone events                                                             */
+/* ======================================================================== */
+
+static void send_act(const fw_card_t *c, const char *act_id)
+{
+    LOG_I("act '%s' on '%s'", act_id, c->id);
+#ifndef BSP_USING_PC_SIMULATOR
+    if (!SkaiWatchSys.connected_to_phone)
+        return;
+    char json[96];
+    if (c->type == FW_T_TIMER)
+        rt_snprintf(json, sizeof(json), "{\"act\":\"%s\",\"w\":\"%s\",\"end\":%u}", act_id, c->id,
+                    (unsigned)c->end);
+    else
+        rt_snprintf(json, sizeof(json), "{\"act\":\"%s\",\"w\":\"%s\"}", act_id, c->id);
+    commu_send_widget_json(json);
 #endif
 }
 
@@ -366,9 +642,9 @@ static bool strip_alive(void)
     return s_strip != NULL && lv_obj_is_valid(s_strip);
 }
 
-static const char *icon_text(uint8_t icon)
+static const char *icon_text(const fw_card_t *c)
 {
-    switch (icon)
+    switch (c->icon)
     {
     case FW_ICON_GITHUB:
         return "GH";
@@ -378,6 +654,14 @@ static const char *icon_text(uint8_t icon)
         return "OK";
     case FW_ICON_X:
         return "!";
+    case FW_ICON_TIMER:
+        return "時";
+    case FW_ICON_MUSIC:
+        return c->playing ? "播" : "停";
+    case FW_ICON_WEATHER:
+        return "天";
+    case FW_ICON_CPU:
+        return "電";
     default:
         return "";
     }
@@ -391,7 +675,7 @@ static void event_text(const fw_card_t *c, char *buf, size_t cap)
         rt_snprintf(buf, cap, "%s", c->sub);
         return;
     }
-    int64_t now = (int64_t)watch_now() + s_clock_off;
+    int64_t now = phone_now();
     int64_t d = (int64_t)c->start - now;
     if (c->end != 0 && now >= (int64_t)c->end)
         rt_snprintf(buf, cap, "已結束");
@@ -407,9 +691,67 @@ static void event_text(const fw_card_t *c, char *buf, size_t cap)
         rt_snprintf(buf, cap, "%d 小時後", (int)(d / 3600));
 }
 
+static void clock_text(char *buf, size_t cap, int64_t s)
+{
+    if (s < 0)
+        s = 0;
+    if (s >= 3600)
+        rt_snprintf(buf, cap, "%d:%02d:%02d", (int)(s / 3600), (int)(s / 60 % 60), (int)(s % 60));
+    else
+        rt_snprintf(buf, cap, "%d:%02d", (int)(s / 60), (int)(s % 60));
+}
+
+static void timer_text(const fw_card_t *c, char *buf, size_t cap)
+{
+    char t[16];
+    int64_t left = timer_left(c);
+    clock_text(t, sizeof(t), left);
+    if (c->end != 0 && left == 0)
+        rt_snprintf(buf, cap, "時間到");
+    else if (c->end != 0)
+        rt_snprintf(buf, cap, "%s", t);
+    else if (c->left != 0)
+        rt_snprintf(buf, cap, "%s  已暫停", t);
+    else
+        rt_snprintf(buf, cap, "%s  點一下開始", t);
+}
+
+/* Media position now: the watch advances it between updates (like Widget.Media). */
+static int64_t media_pos(const fw_card_t *c)
+{
+    int64_t p = c->pos;
+    if (c->playing && c->obs != 0)
+        p += phone_now() - (int64_t)c->obs;
+    if (p < 0)
+        p = 0;
+    if (c->dur != 0 && p > (int64_t)c->dur)
+        p = c->dur;
+    return p;
+}
+
+/* Progress 0..1000 for the bar; -1 = no bar. */
+static int bar_permille(const fw_card_t *c)
+{
+    if (c->type == FW_T_TIMER && c->dur != 0)
+        return (int)((c->dur - (uint32_t)timer_left(c)) * 1000 / c->dur);
+    if (c->type == FW_T_MEDIA && c->dur != 0)
+        return (int)(media_pos(c) * 1000 / c->dur);
+    return -1;
+}
+
 static bool card_stale(const fw_card_t *c)
 {
-    return c->stale_s != 0 && watch_now() - s_rx_time > c->stale_s;
+    /* A watch-run timer is never stale: it does not depend on the phone. */
+    return c->type != FW_T_TIMER && c->stale_s != 0 && watch_now() - s_rx_time > c->stale_s;
+}
+
+static bool needs_ticker(void)
+{
+    for (uint8_t i = 0; i < s_count; i++)
+        if ((s_cards[i].type == FW_T_TIMER && s_cards[i].end != 0) ||
+            (s_cards[i].type == FW_T_MEDIA && s_cards[i].playing))
+            return true;
+    return false;
 }
 
 /* Only touch what changed: every invalidation is a full-frame flush on this panel. */
@@ -421,11 +763,22 @@ static void refresh_dynamic(void)
     for (uint8_t i = 0; i < s_count; i++)
     {
         const fw_card_t *c = &s_cards[i];
-        if (c->type == FW_T_EVENT && lv_obj_is_valid(s_sub_lbl[i]))
+        if (lv_obj_is_valid(s_sub_lbl[i]) &&
+            (c->type == FW_T_EVENT || c->type == FW_T_TIMER))
         {
-            event_text(c, buf, sizeof(buf));
+            if (c->type == FW_T_EVENT)
+                event_text(c, buf, sizeof(buf));
+            else
+                timer_text(c, buf, sizeof(buf));
             if (strcmp(lv_label_get_text(s_sub_lbl[i]), buf) != 0)
                 lv_label_set_text(s_sub_lbl[i], buf);
+        }
+        int pm = bar_permille(c);
+        if (pm >= 0 && s_bar[i] != NULL && lv_obj_is_valid(s_bar[i]))
+        {
+            lv_coord_t w = (lv_coord_t)((FW_CARD_W - 2 * FW_CARD_R) * pm / 1000);
+            if (lv_obj_get_width(s_bar[i]) != w)
+                lv_obj_set_width(s_bar[i], w);
         }
         if (lv_obj_is_valid(s_card[i]))
         {
@@ -433,6 +786,26 @@ static void refresh_dynamic(void)
             if (lv_obj_get_style_opa(s_card[i], LV_PART_MAIN) != opa)
                 lv_obj_set_style_opa(s_card[i], opa, 0);
         }
+    }
+}
+
+static void ticker_cb(lv_timer_t *t)
+{
+    (void)t;
+    /* Hidden (another screen on top): nothing to redraw. */
+    if (strip_alive() && lv_obj_is_visible(s_strip))
+        refresh_dynamic();
+}
+
+static void ticker_update(void)
+{
+    bool want = strip_alive() && needs_ticker();
+    if (want && s_ticker == NULL)
+        s_ticker = lv_timer_create(ticker_cb, 1000, NULL);
+    else if (!want && s_ticker != NULL)
+    {
+        lv_timer_del(s_ticker);
+        s_ticker = NULL;
     }
 }
 
@@ -452,19 +825,26 @@ static lv_obj_t *plain_obj(lv_obj_t *parent)
     return o;
 }
 
-static void build_card(uint8_t i)
+static lv_obj_t *text_label(lv_obj_t *parent, int font_delta, uint32_t color, lv_coord_t w)
 {
-    const fw_card_t *c = &s_cards[i];
-    lv_obj_t *card = plain_obj(s_track);
-    lv_obj_set_size(card, FW_CARD_W, FW_CARD_H);
-    lv_obj_set_pos(card, (lv_coord_t)(i * FW_CARD_W), 0);
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, LV_EXT_FONT_GET(get_system_font_size(font_delta)), 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    if (w > 0)
+        lv_obj_set_width(l, w);
+    return l;
+}
+
+static void build_glass(lv_obj_t *card)
+{
     lv_obj_set_style_radius(card, FW_CARD_R, 0);
     lv_obj_set_style_bg_color(card, lv_color_white(), 0);
     lv_obj_set_style_bg_opa(card, FW_GLASS_FILL_OPA, 0);
     lv_obj_set_style_border_color(card, lv_color_white(), 0);
     lv_obj_set_style_border_width(card, 1, 0);
     lv_obj_set_style_border_opa(card, FW_GLASS_RIM_OPA, 0);
-    for (size_t g = 0; g < sizeof(s_glow) / sizeof(s_glow[0]); g++)
+    for (int g = 0; g < ARRAY_LEN(s_glow); g++)
     {
         lv_obj_t *band = plain_obj(card);
         lv_coord_t in = s_glow[g].inset;
@@ -475,7 +855,58 @@ static void build_card(uint8_t i)
         lv_obj_set_style_border_width(band, s_glow[g].width, 0);
         lv_obj_set_style_border_opa(band, s_glow[g].opa, 0);
     }
+}
+
+/* Up to three rings across the card (Widget.Gauges). */
+static void build_gauges(lv_obj_t *card, const fw_card_t *c)
+{
+    lv_coord_t slot = (lv_coord_t)((FW_CARD_W - 2 * FW_CARD_R) / c->n_gauge);
+    for (uint8_t i = 0; i < c->n_gauge; i++)
+    {
+        const fw_gauge_t *g = &c->gauge[i];
+        lv_coord_t cx = (lv_coord_t)(FW_CARD_R + slot * i + slot / 2);
+        lv_obj_t *arc = lv_arc_create(card);
+        lv_obj_remove_style(arc, NULL, LV_PART_KNOB);
+        lv_obj_clear_flag(arc, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(arc, FW_GAUGE_D, FW_GAUGE_D);
+        lv_obj_set_pos(arc, cx - FW_GAUGE_D / 2, 5);
+        lv_arc_set_bg_angles(arc, 0, 360);
+        lv_arc_set_rotation(arc, 270);
+        lv_arc_set_range(arc, 0, 1000);
+        lv_arc_set_value(arc, g->permille);
+        lv_obj_set_style_arc_width(arc, 4, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(arc, 4, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_color(arc, lv_color_hex(0x3A3A3C), LV_PART_MAIN);
+        lv_obj_set_style_arc_color(arc, lv_color_hex(s_palette[g->color]), LV_PART_INDICATOR);
+        lv_obj_set_style_pad_all(arc, 0, 0);
+
+        char pct[8];
+        rt_snprintf(pct, sizeof(pct), "%d", (g->permille + 5) / 10);
+        lv_obj_t *v = text_label(arc, -6, 0xFFFFFF, 0);
+        lv_label_set_text(v, pct);
+        lv_obj_center(v);
+
+        lv_obj_t *l = text_label(card, -6, 0xB0B0B0, slot - 4);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_text(l, g->label);
+        lv_obj_set_pos(l, cx - (slot - 4) / 2, FW_GAUGE_D + 7);
+    }
+}
+
+static void build_card(uint8_t i)
+{
+    const fw_card_t *c = &s_cards[i];
+    lv_obj_t *card = plain_obj(s_track);
+    lv_obj_set_size(card, FW_CARD_W, FW_CARD_H);
+    lv_obj_set_pos(card, (lv_coord_t)(i * FW_CARD_W), 0);
+    build_glass(card);
     s_card[i] = card;
+
+    if (c->type == FW_T_GAUGE)
+    {
+        build_gauges(card, c);
+        return;
+    }
 
     lv_obj_t *icon = plain_obj(card);
     lv_obj_set_size(icon, FW_ICON_D, FW_ICON_D);
@@ -483,12 +914,10 @@ static void build_card(uint8_t i)
     lv_obj_set_style_radius(icon, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(icon, lv_color_hex(s_palette[c->color]), 0);
     lv_obj_set_style_bg_opa(icon, LV_OPA_COVER, 0);
-    const char *glyph = icon_text(c->icon);
+    const char *glyph = icon_text(c);
     if (glyph[0] != '\0')
     {
-        lv_obj_t *g = lv_label_create(icon);
-        lv_obj_set_style_text_font(g, LV_EXT_FONT_GET(get_system_font_size(-4)), 0);
-        lv_obj_set_style_text_color(g, lv_color_white(), 0);
+        lv_obj_t *g = text_label(icon, -4, 0xFFFFFF, 0);
         lv_label_set_text(g, glyph);
         lv_obj_center(g);
     }
@@ -496,79 +925,210 @@ static void build_card(uint8_t i)
     lv_coord_t text_x = (FW_CARD_H - FW_ICON_D) / 2 + FW_ICON_D + 12;
     lv_coord_t text_w = FW_CARD_W - text_x - FW_CARD_R;
 
-    lv_obj_t *title = lv_label_create(card);
-    lv_obj_set_style_text_font(title, LV_EXT_FONT_GET(get_system_font_size(-2)), 0);
-    lv_obj_set_style_text_color(title, lv_color_white(), 0);
-    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(title, text_w);
+    lv_obj_t *title = text_label(card, -2, 0xFFFFFF, text_w);
     lv_label_set_text(title, c->title);
     lv_obj_align(title, LV_ALIGN_TOP_LEFT, text_x, 10);
 
-    lv_obj_t *sub = lv_label_create(card);
-    lv_obj_set_style_text_font(sub, LV_EXT_FONT_GET(get_system_font_size(-4)), 0);
-    lv_obj_set_style_text_color(sub, lv_color_hex(0xB0B0B0), 0);
-    lv_label_set_long_mode(sub, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(sub, text_w);
+    lv_obj_t *sub = text_label(card, -4, 0xB0B0B0, text_w);
+    char buf[FW_SUB_CP * 4 + 1];
     if (c->type == FW_T_EVENT)
-    {
-        char buf[FW_SUB_CP * 4 + 1];
         event_text(c, buf, sizeof(buf));
-        lv_label_set_text(sub, buf);
-    }
+    else if (c->type == FW_T_TIMER)
+        timer_text(c, buf, sizeof(buf));
     else
-    {
-        lv_label_set_text(sub, c->sub);
-    }
+        rt_snprintf(buf, sizeof(buf), "%s", c->sub);
+    lv_label_set_text(sub, buf);
     lv_obj_align(sub, LV_ALIGN_BOTTOM_LEFT, text_x, -10);
     s_sub_lbl[i] = sub;
+
+    if (bar_permille(c) >= 0)
+    {
+        /* Progress along the bottom edge, inside the rounded corners. */
+        lv_obj_t *track = plain_obj(card);
+        lv_obj_set_size(track, FW_CARD_W - 2 * FW_CARD_R, FW_BAR_H);
+        lv_obj_align(track, LV_ALIGN_BOTTOM_MID, 0, -3);
+        lv_obj_set_style_radius(track, FW_BAR_H, 0);
+        lv_obj_set_style_bg_color(track, lv_color_white(), 0);
+        lv_obj_set_style_bg_opa(track, LV_OPA_20, 0);
+        lv_obj_t *fill = plain_obj(track);
+        lv_obj_set_size(fill, 0, FW_BAR_H);
+        lv_obj_set_style_radius(fill, FW_BAR_H, 0);
+        lv_obj_set_style_bg_color(fill, lv_color_hex(s_palette[c->color]), 0);
+        lv_obj_set_style_bg_opa(fill, LV_OPA_COVER, 0);
+        s_bar[i] = fill;
+    }
+}
+
+static void ui_forget(void)
+{
+    s_strip = NULL;
+    s_track = NULL;
+    memset(s_card, 0, sizeof(s_card));
+    memset(s_sub_lbl, 0, sizeof(s_sub_lbl));
+    memset(s_bar, 0, sizeof(s_bar));
+    memset(s_dot, 0, sizeof(s_dot));
 }
 
 static void ui_clear(void)
 {
     if (strip_alive())
         lv_obj_del(s_strip); /* children and their animations go with it */
-    s_strip = NULL;
-    s_track = NULL;
-    memset(s_card, 0, sizeof(s_card));
-    memset(s_sub_lbl, 0, sizeof(s_sub_lbl));
-    memset(s_dot, 0, sizeof(s_dot));
+    ui_forget();
 }
 
 static void ui_build(void)
 {
     ui_clear();
-    if (s_parent == NULL || !lv_obj_is_valid(s_parent) || s_count == 0)
-        return;
-    if (s_page >= s_count)
-        s_page = 0;
-
-    s_strip = plain_obj(s_parent);
-    lv_obj_set_size(s_strip, FW_CARD_W, FW_CARD_H + FW_DOTS_H);
-    lv_obj_align(s_strip, LV_ALIGN_BOTTOM_MID, 0, -FW_STRIP_BOTTOM);
-
-    s_track = plain_obj(s_strip);
-    lv_obj_set_size(s_track, (lv_coord_t)(s_count * FW_CARD_W), FW_CARD_H);
-    lv_obj_set_pos(s_track, (lv_coord_t)(-(int)s_page * FW_CARD_W), 0);
-    for (uint8_t i = 0; i < s_count; i++)
-        build_card(i);
-
-    if (s_count > 1)
+    if (s_parent != NULL && lv_obj_is_valid(s_parent) && s_count != 0)
     {
-        const lv_coord_t d = 6, gap = 8;
-        lv_coord_t w = (lv_coord_t)(s_count * d + (s_count - 1) * gap);
-        lv_coord_t x0 = (FW_CARD_W - w) / 2;
+        if (s_page >= s_count)
+            s_page = 0;
+
+        s_strip = plain_obj(s_parent);
+        lv_obj_set_size(s_strip, FW_CARD_W, FW_CARD_H + FW_DOTS_H);
+        lv_obj_align(s_strip, LV_ALIGN_BOTTOM_MID, 0, -FW_STRIP_BOTTOM);
+
+        s_track = plain_obj(s_strip);
+        lv_obj_set_size(s_track, (lv_coord_t)(s_count * FW_CARD_W), FW_CARD_H);
+        lv_obj_set_pos(s_track, (lv_coord_t)(-(int)s_page * FW_CARD_W), 0);
         for (uint8_t i = 0; i < s_count; i++)
+            build_card(i);
+
+        if (s_count > 1)
         {
-            lv_obj_t *dot = plain_obj(s_strip);
-            lv_obj_set_size(dot, d, d);
-            lv_obj_set_pos(dot, (lv_coord_t)(x0 + i * (d + gap)), FW_CARD_H + (FW_DOTS_H - d) / 2);
-            lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(dot, lv_color_white(), 0);
-            s_dot[i] = dot;
+            const lv_coord_t d = 6, gap = 8;
+            lv_coord_t w = (lv_coord_t)(s_count * d + (s_count - 1) * gap);
+            lv_coord_t x0 = (FW_CARD_W - w) / 2;
+            for (uint8_t i = 0; i < s_count; i++)
+            {
+                lv_obj_t *dot = plain_obj(s_strip);
+                lv_obj_set_size(dot, d, d);
+                lv_obj_set_pos(dot, (lv_coord_t)(x0 + i * (d + gap)),
+                               FW_CARD_H + (FW_DOTS_H - d) / 2);
+                lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+                lv_obj_set_style_bg_color(dot, lv_color_white(), 0);
+                s_dot[i] = dot;
+            }
+            dots_update();
         }
-        dots_update();
+        refresh_dynamic();
     }
-    refresh_dynamic();
+    ticker_update();
+}
+
+/* Cards changed (payload or a local timer action): persist, re-arm, redraw. */
+static void cards_changed(void)
+{
+    save_state();
+    alarm_rearm();
+    ui_build();
+}
+
+/* ======================================================================== */
+/* Action menu (long press)                                                 */
+/* ======================================================================== */
+
+#define FW_LOCAL_RESET "reset" /* timer: handled on the watch */
+
+static void menu_close(void)
+{
+    if (s_menu_timer != NULL)
+    {
+        lv_timer_del(s_menu_timer);
+        s_menu_timer = NULL;
+    }
+    if (s_menu != NULL && lv_obj_is_valid(s_menu))
+        lv_obj_del(s_menu);
+    s_menu = NULL;
+}
+
+static void menu_idle_cb(lv_timer_t *t)
+{
+    (void)t;
+    s_menu_timer = NULL; /* one-shot: LVGL deletes it after this call */
+    menu_close();
+}
+
+static void timer_reset(fw_card_t *c)
+{
+    c->end = 0;
+    c->left = 0;
+}
+
+static void menu_item_cb(lv_event_t *e)
+{
+    const char *act = (const char *)lv_event_get_user_data(e);
+    char act_id[FW_ID_MAX + 1];
+    rt_snprintf(act_id, sizeof(act_id), "%s", act); /* menu_close frees nothing, but be safe */
+    menu_close();
+    int i = find_card(s_menu_card);
+    if (i < 0)
+        return;
+    fw_card_t *c = &s_cards[i];
+    if (c->type == FW_T_TIMER && strcmp(act_id, FW_LOCAL_RESET) == 0)
+    {
+        timer_reset(c);
+        send_act(c, FW_LOCAL_RESET);
+        cards_changed();
+        return;
+    }
+    send_act(c, act_id);
+}
+
+static void menu_backdrop_cb(lv_event_t *e)
+{
+    if (lv_event_get_target(e) == lv_event_get_current_target(e))
+        menu_close();
+}
+
+static void menu_add(lv_obj_t *list, const char *label, const char *act_id)
+{
+    lv_obj_t *btn = lv_obj_create(list);
+    lv_obj_remove_style_all(btn);
+    lv_obj_set_size(btn, 220, 52);
+    lv_obj_set_style_radius(btn, 26, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(0x2C2C2E), 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(0x48484A), LV_STATE_PRESSED);
+    lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(btn, menu_item_cb, LV_EVENT_CLICKED, (void *)act_id);
+    lv_obj_t *l = text_label(btn, -2, 0xFFFFFF, 0);
+    lv_label_set_text(l, label);
+    lv_obj_center(l);
+}
+
+static void menu_open(const fw_card_t *c)
+{
+    menu_close();
+    rt_snprintf(s_menu_card, sizeof(s_menu_card), "%s", c->id);
+
+    s_menu = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_menu);
+    lv_obj_set_size(s_menu, LV_HOR_RES, LV_VER_RES);
+    lv_obj_set_style_bg_color(s_menu, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_menu, LV_OPA_80, 0);
+    lv_obj_add_flag(s_menu, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(s_menu, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_menu, menu_backdrop_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_flex_flow(s_menu, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_menu, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_menu, 12, 0);
+
+    lv_obj_t *title = text_label(s_menu, -2, 0xB0B0B0, 260);
+    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(title, c->title);
+
+    /* The ids live in s_cards, which only changes on the GUI thread — but a payload
+       may replace the card while the menu is open, so the callback re-finds the card
+       by s_menu_card and the menu is closed on every payload. */
+    if (c->type == FW_T_TIMER)
+        menu_add(s_menu, "重設", FW_LOCAL_RESET);
+    for (uint8_t i = 0; i < c->n_act; i++)
+        menu_add(s_menu, c->act[i].label, c->act[i].id);
+
+    s_menu_timer = lv_timer_create(menu_idle_cb, FW_MENU_IDLE_MS, NULL);
+    lv_timer_set_repeat_count(s_menu_timer, 1);
 }
 
 /* ======================================================================== */
@@ -603,6 +1163,32 @@ void face_widget_post_json(const uint8_t *json, uint16_t len)
     lvgl_send_msg(msg);
 }
 
+/* op "put": replace the cards with the same id, append new ones. */
+static void apply_put(uint8_t n)
+{
+    for (uint8_t k = 0; k < n; k++)
+    {
+        fw_card_t *in = &s_tmp[k];
+        keep_timer_state(in);
+        int i = find_card(in->id);
+        if (i >= 0)
+            s_cards[i] = *in;
+        else if (s_count < FW_MAX_CARDS)
+            s_cards[s_count++] = *in;
+        else
+            LOG_W("put '%s': strip full", in->id);
+    }
+}
+
+static void apply_del(const char *id)
+{
+    int i = id_ok(id) ? find_card(id) : -1;
+    if (i < 0)
+        return;
+    memmove(&s_cards[i], &s_cards[i + 1], (size_t)(s_count - i - 1) * sizeof(s_cards[0]));
+    s_count--;
+}
+
 void face_widget_apply_pending(void)
 {
     rt_base_t level = rt_hw_interrupt_disable();
@@ -619,41 +1205,59 @@ void face_widget_apply_pending(void)
     }
 
     cJSON *root = cJSON_Parse(buf);
-    static fw_card_t tmp[FW_MAX_CARDS];
+    rt_free(buf);
+    const char *op = json_str(root, "op");
     uint8_t count = 0;
-    uint32_t seq = 0, phone_now = 0;
-    if (root == NULL || !parse_payload(root, tmp, &count, &seq, &phone_now))
+    bool del = op != NULL && strcmp(op, "del") == 0;
+    if (root == NULL || !cJSON_IsObject(root) ||
+        (!del && !parse_cards(cJSON_GetObjectItem(root, "w"), s_tmp, &count)))
     {
         LOG_W("bad payload, kept the current cards");
         cJSON_Delete(root);
-        rt_free(buf);
         return;
     }
-    cJSON_Delete(root);
 
     s_rx_time = watch_now();
-    if (phone_now != 0)
-        s_clock_off = (int32_t)((int64_t)phone_now - (int64_t)s_rx_time);
-    bool same = s_have && seq != 0 && seq == s_seq;
+    uint32_t now = json_u32(root, "now");
+    if (now != 0)
+        s_clock_off = (int32_t)((int64_t)now - (int64_t)s_rx_time);
+    bool had = s_have;
     s_have = true;
-    if (same)
+    menu_close(); /* its card may be about to change */
+
+    if (del)
     {
-        /* Re-sent unchanged (reconnect / our request): only freshness changed. */
-        LOG_D("seq %u unchanged", (unsigned)seq);
-        refresh_dynamic();
-        rt_free(buf);
-        return;
+        apply_del(json_str(root, "id"));
+        s_seq = 0; /* no longer the phone's last full payload */
+        LOG_I("del -> %d card(s)", s_count);
     }
-    memcpy(s_cards, tmp, sizeof(s_cards));
-    s_count = count;
-    s_seq = seq;
-    s_page = 0;
-    LOG_I("%d card(s), seq %u, clock offset %d s", count, (unsigned)seq, (int)s_clock_off);
-#if !FACE_WIDGET_DEMO
-    save_file(buf);
-#endif
-    rt_free(buf);
-    ui_build();
+    else if (op != NULL && strcmp(op, "put") == 0)
+    {
+        apply_put(count);
+        s_seq = 0;
+        LOG_I("put %d -> %d card(s)", count, s_count);
+    }
+    else
+    {
+        uint32_t seq = json_u32(root, "seq");
+        if (had && seq != 0 && seq == s_seq)
+        {
+            /* Re-sent unchanged (reconnect / our request): only freshness changed. */
+            LOG_D("seq %u unchanged", (unsigned)seq);
+            cJSON_Delete(root);
+            refresh_dynamic();
+            return;
+        }
+        for (uint8_t k = 0; k < count; k++)
+            keep_timer_state(&s_tmp[k]);
+        memcpy(s_cards, s_tmp, sizeof(s_cards));
+        s_count = count;
+        s_seq = seq;
+        s_page = 0;
+        LOG_I("%d card(s), seq %u, clock offset %d s", count, (unsigned)seq, (int)s_clock_off);
+    }
+    cJSON_Delete(root);
+    cards_changed();
 }
 
 /* ======================================================================== */
@@ -670,29 +1274,30 @@ void face_widget_attach(lv_obj_t *face_bg)
     {
         s_loaded = true;
         load_file();
+        alarm_rearm();
 #if FACE_WIDGET_DEMO
         if (!s_have)
             demo_post(); /* applied on the next ui_handler pass */
 #endif
     }
+    menu_close();
     s_parent = face_bg;
-    s_strip = NULL; /* any old strip went with the previous face */
+    ui_forget(); /* any old strip went with the previous face */
     ui_build();
 }
 
 void face_widget_detach(void)
 {
     /* The face deletes its background (and our strip with it). */
+    menu_close();
     s_parent = NULL;
-    s_strip = NULL;
-    s_track = NULL;
-    memset(s_card, 0, sizeof(s_card));
-    memset(s_sub_lbl, 0, sizeof(s_sub_lbl));
-    memset(s_dot, 0, sizeof(s_dot));
+    ui_forget();
+    ticker_update();
 }
 
 void face_widget_on_resume(void)
 {
+    menu_close(); /* a menu left open across screen-off is stale */
     refresh_dynamic();
 #ifndef BSP_USING_PC_SIMULATOR
     if (!s_phone_caps || !SkaiWatchSys.connected_to_phone)
@@ -778,16 +1383,64 @@ void face_widget_drag_end(void)
     lv_anim_start(&a);
 }
 
+/* Tap on a timer: start -> pause -> resume; once it rang, back to the preset. */
+static void timer_tap(fw_card_t *c)
+{
+    int64_t now = phone_now();
+    const char *act;
+    if (c->end != 0 && timer_left(c) == 0)
+    {
+        timer_reset(c);
+        act = FW_LOCAL_RESET;
+    }
+    else if (c->end != 0)
+    {
+        c->left = (uint32_t)timer_left(c);
+        c->end = 0;
+        act = "pause";
+    }
+    else
+    {
+        uint32_t left = c->left != 0 ? c->left : c->dur;
+        c->end = (uint32_t)(now + left);
+        c->left = 0;
+        act = "start";
+    }
+    send_act(c, act);
+    cards_changed();
+}
+
 void face_widget_tap(void)
 {
     if (s_page >= s_count)
         return;
-    const fw_card_t *c = &s_cards[s_page];
-    LOG_I("tap '%s'%s", c->id, c->tap_phone ? " -> phone" : "");
+    fw_card_t *c = &s_cards[s_page];
+    LOG_I("tap '%s'", c->id);
+    if (c->type == FW_T_TIMER)
+    {
+        timer_tap(c);
+        return;
+    }
+    if (c->n_act > 0)
+    {
+        send_act(c, c->act[0].id); /* first action = primary, as in Raycast */
+        return;
+    }
 #ifndef BSP_USING_PC_SIMULATOR
     if (c->tap_phone && SkaiWatchSys.connected_to_phone)
-        commu_send_widget_tap(c->id);
+        commu_send_widget_tap(c->id); /* v1 */
 #endif
+}
+
+void face_widget_long_press(void)
+{
+    if (s_page >= s_count)
+        return;
+    const fw_card_t *c = &s_cards[s_page];
+    if (c->type != FW_T_TIMER && c->n_act == 0)
+        return; /* nothing to offer */
+    LOG_I("menu '%s'", c->id);
+    menu_open(c);
 }
 
 /* ======================================================================== */
@@ -798,20 +1451,30 @@ void face_widget_tap(void)
 static void demo_post(void)
 {
     uint32_t now = watch_now();
-    char json[768];
-    int n = rt_snprintf(json, sizeof(json),
-                        "{\"v\":1,\"seq\":%u,\"now\":%u,\"w\":["
-                        "{\"id\":\"cal\",\"t\":\"event\",\"icon\":\"calendar\",\"c\":4,"
-                        "\"title\":\"Design review\",\"start\":%u,\"end\":%u,\"at\":\"15:00\","
-                        "\"stale\":3600},"
-                        "{\"id\":\"gh\",\"t\":\"stat\",\"icon\":\"github\",\"c\":2,"
-                        "\"title\":\"3 PR 待審\",\"sub\":\"main CI OK\",\"stale\":900,"
-                        "\"tap\":\"phone\"},"
-                        "{\"id\":\"ci\",\"t\":\"stat\",\"icon\":\"x\",\"c\":1,"
-                        "\"title\":\"CI failed\",\"sub\":\"SiFli-SDK lite\"}]}",
-                        (unsigned)(s_seq + 1), (unsigned)now, (unsigned)(now + 25 * 60),
-                        (unsigned)(now + 85 * 60));
-    face_widget_post_json((const uint8_t *)json, (uint16_t)n);
+    char json[FW_JSON_MAX];
+    int n = rt_snprintf(
+        json, sizeof(json),
+        "{\"v\":2,\"seq\":%u,\"now\":%u,\"w\":["
+        "{\"id\":\"cal\",\"t\":\"event\",\"icon\":\"calendar\",\"c\":4,"
+        "\"title\":\"Design review\",\"start\":%u,\"end\":%u,\"at\":\"15:00\",\"stale\":3600,"
+        "\"act\":[{\"id\":\"join\",\"label\":\"加入會議\"},{\"id\":\"open\",\"label\":\"在手機打開\"}]},"
+        "{\"id\":\"pomo\",\"t\":\"timer\",\"icon\":\"timer\",\"c\":1,\"title\":\"番茄鐘\","
+        "\"dur\":1500},"
+        "{\"id\":\"pc\",\"t\":\"gauge\",\"g\":[{\"l\":\"CPU\",\"f\":0.42,\"c\":2},"
+        "{\"l\":\"記憶體\",\"f\":0.71,\"c\":3},{\"l\":\"磁碟\",\"f\":0.9,\"c\":1}],\"stale\":120},"
+        "{\"id\":\"np\",\"t\":\"media\",\"icon\":\"music\",\"c\":2,\"title\":\"Blinding Lights\","
+        "\"sub\":\"The Weeknd\",\"dur\":200,\"pos\":40,\"obs\":%u,\"play\":1,"
+        "\"act\":[{\"id\":\"toggle\",\"label\":\"播放/暫停\"},{\"id\":\"next\",\"label\":\"下一首\"}]},"
+        "{\"id\":\"wx\",\"t\":\"stat\",\"icon\":\"weather\",\"c\":6,\"title\":\"23° 多雲\","
+        "\"sub\":\"台北  降雨 20%%\",\"stale\":3600},"
+        "{\"id\":\"awake\",\"t\":\"status\",\"icon\":\"cpu\",\"c\":3,\"title\":\"電腦保持喚醒\","
+        "\"sub\":\"剩 42 分鐘\",\"act\":[{\"id\":\"toggle\",\"label\":\"關閉\"}]}]}",
+        (unsigned)(s_seq + 1), (unsigned)now, (unsigned)(now + 25 * 60), (unsigned)(now + 85 * 60),
+        (unsigned)now);
+    if (n > 0 && n < (int)sizeof(json))
+        face_widget_post_json((const uint8_t *)json, (uint16_t)n);
+    else
+        LOG_W("demo payload too long (%d)", n);
 }
 #endif
 
@@ -823,31 +1486,68 @@ static int fw_demo(int argc, char **argv)
     demo_post();
     return 0;
 }
-MSH_CMD_EXPORT(fw_demo, face widget strip: load 3 demo cards);
+MSH_CMD_EXPORT(fw_demo, face widget strip: load the demo cards);
 
 static int fw_clear(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
     char json[48];
-    int n = rt_snprintf(json, sizeof(json), "{\"v\":1,\"seq\":%u,\"w\":[]}",
+    int n = rt_snprintf(json, sizeof(json), "{\"v\":2,\"seq\":%u,\"w\":[]}",
                         (unsigned)(s_seq + 1));
     face_widget_post_json((const uint8_t *)json, (uint16_t)n);
     return 0;
 }
 MSH_CMD_EXPORT(fw_clear, face widget strip: remove all cards);
 
+/* fw_put <id> <title>  /  fw_del <id> — exercise the v2 single-card ops (msh eats
+   quotes, so the card is built here: a stat card with that title). */
+static int fw_put(int argc, char **argv)
+{
+    if (argc < 3 || !id_ok(argv[1]) || strpbrk(argv[2], "\"\\") != NULL)
+    {
+        rt_kprintf("usage: fw_put <id> <title>\n");
+        return -1;
+    }
+    char json[160];
+    int n = rt_snprintf(json, sizeof(json),
+                        "{\"v\":2,\"op\":\"put\",\"w\":[{\"id\":\"%s\",\"t\":\"stat\",\"c\":5,"
+                        "\"title\":\"%s\",\"sub\":\"put\"}]}",
+                        argv[1], argv[2]);
+    if (n > 0 && n < (int)sizeof(json))
+        face_widget_post_json((const uint8_t *)json, (uint16_t)n);
+    return 0;
+}
+MSH_CMD_EXPORT(fw_put, face widget strip: upsert one stat card);
+
+static int fw_del(int argc, char **argv)
+{
+    if (argc < 2 || !id_ok(argv[1]))
+    {
+        rt_kprintf("usage: fw_del <id>\n");
+        return -1;
+    }
+    char json[64];
+    int n = rt_snprintf(json, sizeof(json), "{\"v\":2,\"op\":\"del\",\"id\":\"%s\"}", argv[1]);
+    face_widget_post_json((const uint8_t *)json, (uint16_t)n);
+    return 0;
+}
+MSH_CMD_EXPORT(fw_del, face widget strip: remove one card);
+
+/* Taps, long presses and paging touch LVGL, so drive them through the touch sim
+   (touch_tap / touch_press / touch_swipe on the strip), never from this thread. */
+
 static int fw_state(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    rt_kprintf("have=%d cards=%d page=%d seq=%u age=%us off=%ds caps=%d strip=%d\n", s_have,
-               s_count, s_page, (unsigned)s_seq, (unsigned)(watch_now() - s_rx_time),
-               (int)s_clock_off, s_phone_caps, strip_alive());
+    rt_kprintf("have=%d cards=%d page=%d seq=%u age=%us off=%ds caps=%d strip=%d ticker=%d\n",
+               s_have, s_count, s_page, (unsigned)s_seq, (unsigned)(watch_now() - s_rx_time),
+               (int)s_clock_off, s_phone_caps, strip_alive(), s_ticker != NULL);
     for (uint8_t i = 0; i < s_count; i++)
-        rt_kprintf("  [%d] %s t=%d '%s' / '%s' start=%u stale=%u\n", i, s_cards[i].id,
-                   s_cards[i].type, s_cards[i].title, s_cards[i].sub, (unsigned)s_cards[i].start,
-                   (unsigned)s_cards[i].stale_s);
+        rt_kprintf("  [%d] %s t=%s '%s' / '%s' end=%u left=%u acts=%d\n", i, s_cards[i].id,
+                   s_type_names[s_cards[i].type], s_cards[i].title, s_cards[i].sub,
+                   (unsigned)s_cards[i].end, (unsigned)s_cards[i].left, s_cards[i].n_act);
     return 0;
 }
 MSH_CMD_EXPORT(fw_state, face widget strip: dump state);
