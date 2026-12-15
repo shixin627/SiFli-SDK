@@ -54,6 +54,7 @@
 
 #define FW_FILE "/widgets.json"
 #define FW_FILE_TMP "/widgets.tmp"
+#define FW_FILE_MAX 16384 /* sanity bound; a full strip serialises to well under this */
 
 /* ---- refresh requests ---- */
 #define FW_REQ_AGE_S 300     /* ask only when our data is older than this */
@@ -520,17 +521,25 @@ static void load_file(void)
     int fd = open(FW_FILE, O_RDONLY | O_BINARY);
     if (fd < 0)
         return; /* nothing saved yet */
-    /* The saved state re-serialises up to 6 full cards: bigger than one payload. */
-    const size_t cap = 4096;
-    char *buf = (char *)rt_malloc(cap + 1);
+    /* The saved state re-serialises up to 6 full cards (several KB once escaped), and
+       save_state() writes it uncapped: read it whole, or a full strip is truncated,
+       fails to parse and every card is lost on reboot. */
+    off_t size = lseek(fd, 0, SEEK_END);
+    if (size <= 0 || size > FW_FILE_MAX || lseek(fd, 0, SEEK_SET) != 0)
+    {
+        close(fd);
+        LOG_W("saved file size %d, ignored", (int)size);
+        return;
+    }
+    char *buf = (char *)rt_malloc((rt_size_t)size + 1);
     if (buf == NULL)
     {
         close(fd);
         return;
     }
-    int n = read(fd, buf, cap);
+    int n = read(fd, buf, (size_t)size);
     close(fd);
-    if (n <= 0)
+    if (n != (int)size)
     {
         rt_free(buf);
         return;
