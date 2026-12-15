@@ -44,6 +44,10 @@
 #define FW_GAUGE_LBL_CP 4
 #define FW_MAX_ACTS 4
 #define FW_ACT_LBL_CP 6
+#define FW_CARD_ITEMS 2   /* list rows drawn on the card */
+#define FW_DETAIL_ITEMS 8 /* rows on the detail page */
+#define FW_ITEM_CP 24
+#define FW_ITEM_ACC_CP 8
 /* Bench switch (like TP_LATENCY_BENCH): 1 = when no widget data exists, show the
    demo cards at boot without saving them — the watch build has no MSH, so this is
    how the strip is checked on hardware without the phone. Must be 0 in anything
@@ -60,6 +64,7 @@
 #define FW_REQ_AGE_S 300     /* ask only when our data is older than this */
 #define FW_REQ_GAP_S 60      /* and never more often than this */
 #define FW_MENU_IDLE_MS 10000 /* an untouched action menu closes itself */
+#define FW_DETAIL_IDLE_MS 30000 /* and so does a detail page */
 
 /* ---- geometry: below the skyline of a 466x466 round screen. Card y 352..424:
    the bottom edge's straight part (x +-116) and its rounded corners stay inside
@@ -103,9 +108,10 @@ typedef enum
     FW_T_TIMER,
     FW_T_GAUGE,
     FW_T_MEDIA,
+    FW_T_LIST,
 } fw_type_t;
 
-static const char *const s_type_names[] = {"stat", "event", "status", "timer", "gauge", "media"};
+static const char *const s_type_names[] = {"stat", "event", "status", "timer", "gauge", "media", "list"};
 
 typedef enum
 {
@@ -137,6 +143,15 @@ typedef struct
     char label[FW_ACT_LBL_CP * 4 + 1];
 } fw_act_t;
 
+/* One list row (Widget.List.Item): title + a short right-side accessory. */
+typedef struct
+{
+    char id[FW_ID_MAX + 1];
+    char title[FW_ITEM_CP * 4 + 1];
+    char acc[FW_ITEM_ACC_CP * 4 + 1];
+    uint8_t color;
+} fw_item_t;
+
 typedef struct
 {
     char id[FW_ID_MAX + 1];
@@ -147,6 +162,7 @@ typedef struct
     bool playing;   /* media */
     uint8_t n_gauge;
     uint8_t n_act;
+    uint8_t n_item;
     char title[FW_TITLE_CP * 4 + 1];
     char sub[FW_SUB_CP * 4 + 1];
     char at[FW_AT_CP * 4 + 1];
@@ -159,6 +175,7 @@ typedef struct
     uint32_t stale_s; /* 0 = never stale */
     fw_gauge_t gauge[FW_MAX_GAUGES];
     fw_act_t act[FW_MAX_ACTS];
+    fw_item_t item[FW_CARD_ITEMS];
 } fw_card_t;
 
 /* ---- data (GUI thread) ---- */
@@ -194,6 +211,15 @@ static lv_coord_t s_drag_vx; /* its change over the last indev read (flick speed
 static lv_obj_t *s_menu;
 static lv_timer_t *s_menu_timer;
 static char s_menu_card[FW_ID_MAX + 1];
+
+/* ---- detail page (GUI thread): the full list behind a list card ---- */
+static lv_obj_t *s_detail;
+static lv_obj_t *s_detail_list;
+static lv_obj_t *s_detail_note;
+static lv_timer_t *s_detail_timer;
+static char s_detail_card[FW_ID_MAX + 1];
+static fw_item_t s_detail_items[FW_DETAIL_ITEMS];
+static uint8_t s_detail_n;
 
 /* ---- timer alarm (soft timer thread) ---- */
 static struct rt_timer s_alarm;
@@ -300,6 +326,28 @@ static int name_index(const char *s, const char *const *names, int count)
 
 #define ARRAY_LEN(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
+/* An "items" array -> out[] (at most max rows; rows need an id). */
+static uint8_t parse_items(const cJSON *arr, fw_item_t *out, uint8_t max)
+{
+    uint8_t n = 0;
+    const cJSON *it = NULL;
+    cJSON_ArrayForEach(it, arr)
+    {
+        if (n >= max)
+            break;
+        const char *iid = json_str(it, "id");
+        if (!cJSON_IsObject(it) || !id_ok(iid))
+            continue;
+        fw_item_t *o = &out[n++];
+        memset(o, 0, sizeof(*o));
+        strcpy(o->id, iid);
+        utf8_copy(o->title, sizeof(o->title), json_str(it, "t"), FW_ITEM_CP);
+        utf8_copy(o->acc, sizeof(o->acc), json_str(it, "a"), FW_ITEM_ACC_CP);
+        o->color = (uint8_t)(json_u32(it, "c") & 7u);
+    }
+    return n;
+}
+
 /* One card object -> `c`. False = not a card we can draw (skipped). */
 static bool parse_card(const cJSON *w, fw_card_t *c)
 {
@@ -353,6 +401,7 @@ static bool parse_card(const cJSON *w, fw_card_t *c)
         if (o->label[0] == '\0')
             strcpy(o->label, o->id);
     }
+    c->n_item = parse_items(cJSON_GetObjectItem(w, "items"), c->item, FW_CARD_ITEMS);
     if (c->type == FW_T_GAUGE && c->n_gauge == 0)
         return false;
     if (c->type == FW_T_TIMER && c->dur == 0)
@@ -451,6 +500,21 @@ static cJSON *card_to_json(const fw_card_t *c)
             cJSON_AddNumberToObject(g, "f", c->gauge[i].permille / 1000.0);
             add_u32(g, "c", c->gauge[i].color);
             cJSON_AddItemToArray(arr, g);
+        }
+    }
+    if (c->n_item)
+    {
+        cJSON *arr = cJSON_AddArrayToObject(w, "items");
+        for (uint8_t i = 0; arr && i < c->n_item; i++)
+        {
+            cJSON *it = cJSON_CreateObject();
+            if (it == NULL)
+                break;
+            cJSON_AddStringToObject(it, "id", c->item[i].id);
+            cJSON_AddStringToObject(it, "t", c->item[i].title);
+            add_str(it, "a", c->item[i].acc);
+            add_u32(it, "c", c->item[i].color);
+            cJSON_AddItemToArray(arr, it);
         }
     }
     if (c->n_act)
@@ -626,20 +690,26 @@ static void alarm_rearm(void)
 /* Phone events                                                             */
 /* ======================================================================== */
 
+static void send_json(const char *json)
+{
+#ifndef BSP_USING_PC_SIMULATOR
+    if (SkaiWatchSys.connected_to_phone)
+        commu_send_widget_json(json);
+#else
+    LOG_I("-> phone %s", json);
+#endif
+}
+
 static void send_act(const fw_card_t *c, const char *act_id)
 {
     LOG_I("act '%s' on '%s'", act_id, c->id);
-#ifndef BSP_USING_PC_SIMULATOR
-    if (!SkaiWatchSys.connected_to_phone)
-        return;
     char json[96];
     if (c->type == FW_T_TIMER)
         rt_snprintf(json, sizeof(json), "{\"act\":\"%s\",\"w\":\"%s\",\"end\":%u}", act_id, c->id,
                     (unsigned)c->end);
     else
         rt_snprintf(json, sizeof(json), "{\"act\":\"%s\",\"w\":\"%s\"}", act_id, c->id);
-    commu_send_widget_json(json);
-#endif
+    send_json(json);
 }
 
 /* ======================================================================== */
@@ -841,7 +911,11 @@ static lv_obj_t *text_label(lv_obj_t *parent, int font_delta, uint32_t color, lv
     lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
     if (w > 0)
-        lv_obj_set_width(l, w);
+    {
+        /* One line: LONG_DOT only cuts a label whose height is fixed too. */
+        const lv_font_t *f = lv_obj_get_style_text_font(l, LV_PART_MAIN);
+        lv_obj_set_size(l, w, lv_font_get_line_height(f));
+    }
     return l;
 }
 
@@ -902,6 +976,41 @@ static void build_gauges(lv_obj_t *card, const fw_card_t *c)
     }
 }
 
+/* Widget.List on the card: a small header, then up to two rows (dot, title, accessory). */
+static void build_list(lv_obj_t *card, const fw_card_t *c)
+{
+    const lv_coord_t x0 = FW_CARD_R, w = FW_CARD_W - 2 * FW_CARD_R;
+    lv_obj_t *head = text_label(card, -6, 0xB0B0B0, w);
+    lv_label_set_text(head, c->title);
+    lv_obj_set_pos(head, x0, 5);
+    if (c->n_item == 0)
+    {
+        lv_obj_t *empty = text_label(card, -4, 0xFFFFFF, w);
+        lv_label_set_text(empty, c->sub);
+        lv_obj_set_pos(empty, x0, 32);
+        return;
+    }
+    for (uint8_t r = 0; r < c->n_item; r++)
+    {
+        const fw_item_t *it = &c->item[r];
+        lv_coord_t y = (lv_coord_t)(25 + r * 21);
+        lv_obj_t *dot = plain_obj(card);
+        lv_obj_set_size(dot, 6, 6);
+        lv_obj_set_pos(dot, x0, y + 8);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(dot, lv_color_hex(s_palette[it->color]), 0);
+        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+        lv_obj_t *acc = text_label(card, -6, 0xB0B0B0, 0);
+        lv_label_set_text(acc, it->acc);
+        lv_obj_update_layout(acc);
+        lv_coord_t aw = it->acc[0] ? lv_obj_get_width(acc) : 0;
+        lv_obj_set_pos(acc, x0 + w - aw, y + 2);
+        lv_obj_t *t = text_label(card, -4, 0xFFFFFF, w - 12 - aw - (aw ? 6 : 0));
+        lv_label_set_text(t, it->title);
+        lv_obj_set_pos(t, x0 + 12, y);
+    }
+}
+
 static void build_card(uint8_t i)
 {
     const fw_card_t *c = &s_cards[i];
@@ -914,6 +1023,11 @@ static void build_card(uint8_t i)
     if (c->type == FW_T_GAUGE)
     {
         build_gauges(card, c);
+        return;
+    }
+    if (c->type == FW_T_LIST)
+    {
+        build_list(card, c);
         return;
     }
 
@@ -1141,6 +1255,186 @@ static void menu_open(const fw_card_t *c)
 }
 
 /* ======================================================================== */
+/* Detail page: the full list behind a list card (ADR-0024 §2)              */
+/* ======================================================================== */
+
+static void detail_close(void)
+{
+    if (s_detail_timer != NULL)
+    {
+        lv_timer_del(s_detail_timer);
+        s_detail_timer = NULL;
+    }
+    if (s_detail != NULL && lv_obj_is_valid(s_detail))
+        lv_obj_del(s_detail);
+    s_detail = NULL;
+    s_detail_list = NULL;
+    s_detail_note = NULL;
+}
+
+static void detail_idle_cb(lv_timer_t *t)
+{
+    (void)t;
+    s_detail_timer = NULL; /* one-shot */
+    detail_close();
+}
+
+static void detail_touched(void)
+{
+    if (s_detail_timer != NULL)
+        lv_timer_reset(s_detail_timer);
+}
+
+static void detail_row_cb(lv_event_t *e)
+{
+    uintptr_t r = (uintptr_t)lv_event_get_user_data(e);
+    if (r >= s_detail_n)
+        return;
+    char json[96];
+    rt_snprintf(json, sizeof(json), "{\"act\":\"open\",\"w\":\"%s\",\"i\":\"%s\"}", s_detail_card,
+                s_detail_items[r].id);
+    LOG_I("detail open '%s' / '%s'", s_detail_card, s_detail_items[r].id);
+    send_json(json);
+    if (s_detail_note != NULL && lv_obj_is_valid(s_detail_note))
+        lv_label_set_text(s_detail_note, "已在手機打開");
+    detail_touched();
+}
+
+static void detail_close_cb(lv_event_t *e)
+{
+    (void)e;
+    detail_close();
+}
+
+static void detail_scroll_cb(lv_event_t *e)
+{
+    (void)e;
+    detail_touched();
+}
+
+/* (Re)draw the rows from s_detail_items. */
+static void detail_fill(const char *note)
+{
+    if (s_detail_list == NULL || !lv_obj_is_valid(s_detail_list))
+        return;
+    lv_obj_clean(s_detail_list);
+    for (uint8_t r = 0; r < s_detail_n; r++)
+    {
+        const fw_item_t *it = &s_detail_items[r];
+        lv_obj_t *row = lv_obj_create(s_detail_list);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_size(row, 320, 56);
+        lv_obj_set_style_radius(row, 16, 0);
+        lv_obj_set_style_bg_color(row, lv_color_hex(0x1C1C1E), 0);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(row, lv_color_hex(0x3A3A3C), LV_STATE_PRESSED);
+        lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+        lv_obj_add_event_cb(row, detail_row_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)r);
+
+        lv_obj_t *dot = plain_obj(row);
+        lv_obj_set_size(dot, 8, 8);
+        lv_obj_align(dot, LV_ALIGN_LEFT_MID, 14, 0);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(dot, lv_color_hex(s_palette[it->color]), 0);
+        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+
+        lv_obj_t *acc = text_label(row, -4, 0xB0B0B0, 0);
+        lv_label_set_text(acc, it->acc);
+        lv_obj_align(acc, LV_ALIGN_RIGHT_MID, -14, 0);
+        lv_obj_update_layout(acc);
+        lv_coord_t aw = it->acc[0] ? lv_obj_get_width(acc) + 8 : 0;
+
+        lv_obj_t *t = text_label(row, -2, 0xFFFFFF, 320 - 32 - 14 - aw);
+        lv_label_set_text(t, it->title);
+        lv_obj_align(t, LV_ALIGN_LEFT_MID, 32, 0);
+    }
+    if (s_detail_note != NULL && lv_obj_is_valid(s_detail_note))
+        lv_label_set_text(s_detail_note, note ? note : "");
+}
+
+static void detail_open(const fw_card_t *c)
+{
+    detail_close();
+    rt_snprintf(s_detail_card, sizeof(s_detail_card), "%s", c->id);
+    /* Show what the card already has; the phone sends the full list on request. */
+    memcpy(s_detail_items, c->item, sizeof(c->item));
+    s_detail_n = c->n_item;
+
+    s_detail = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_detail);
+    lv_obj_set_size(s_detail, LV_HOR_RES, LV_VER_RES);
+    lv_obj_set_style_bg_color(s_detail, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_detail, LV_OPA_COVER, 0);
+    lv_obj_add_flag(s_detail, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(s_detail, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title = text_label(s_detail, -2, 0xFFFFFF, 300);
+    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(title, c->title);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 44);
+
+    s_detail_list = lv_obj_create(s_detail);
+    lv_obj_remove_style_all(s_detail_list);
+    lv_obj_set_size(s_detail_list, 330, 290);
+    lv_obj_align(s_detail_list, LV_ALIGN_TOP_MID, 0, 84);
+    lv_obj_set_flex_flow(s_detail_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_detail_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_detail_list, 8, 0);
+    lv_obj_set_scroll_dir(s_detail_list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(s_detail_list, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_event_cb(s_detail_list, detail_scroll_cb, LV_EVENT_SCROLL, NULL);
+
+    s_detail_note = text_label(s_detail, -6, 0x8E8E93, 300);
+    lv_obj_set_style_text_align(s_detail_note, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_detail_note, LV_ALIGN_BOTTOM_MID, 0, -62);
+
+    lv_obj_t *close = lv_obj_create(s_detail);
+    lv_obj_remove_style_all(close);
+    lv_obj_set_size(close, 120, 40);
+    lv_obj_align(close, LV_ALIGN_BOTTOM_MID, 0, -14);
+    lv_obj_set_style_radius(close, 20, 0);
+    lv_obj_set_style_bg_color(close, lv_color_hex(0x2C2C2E), 0);
+    lv_obj_set_style_bg_opa(close, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(close, lv_color_hex(0x48484A), LV_STATE_PRESSED);
+    lv_obj_add_event_cb(close, detail_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *cl = text_label(close, -4, 0xFFFFFF, 0);
+    lv_label_set_text(cl, "關閉");
+    lv_obj_center(cl);
+
+    bool online = true;
+#ifndef BSP_USING_PC_SIMULATOR
+    online = s_phone_caps && SkaiWatchSys.connected_to_phone;
+#endif
+    detail_fill(online ? "更新中…" : (s_detail_n ? "" : c->sub));
+    s_detail_timer = lv_timer_create(detail_idle_cb, FW_DETAIL_IDLE_MS, NULL);
+    lv_timer_set_repeat_count(s_detail_timer, 1);
+
+    if (online)
+    {
+        char json[48];
+        rt_snprintf(json, sizeof(json), "{\"detail\":\"%s\"}", c->id);
+        send_json(json);
+    }
+}
+
+/* op "detail": the phone's full list for the open page (ignored if it is not open). */
+static void apply_detail(const cJSON *root)
+{
+    const char *id = json_str(root, "id");
+    if (s_detail == NULL || !lv_obj_is_valid(s_detail) || id == NULL ||
+        strcmp(id, s_detail_card) != 0)
+        return;
+    s_detail_n = parse_items(cJSON_GetObjectItem(root, "items"), s_detail_items, FW_DETAIL_ITEMS);
+    const char *note = json_str(root, "note");
+    char buf[FW_SUB_CP * 4 + 1];
+    utf8_copy(buf, sizeof(buf), note, FW_SUB_CP);
+    detail_fill(buf);
+    LOG_I("detail '%s': %d row(s)", id, s_detail_n);
+}
+
+/* ======================================================================== */
 /* BLE -> GUI                                                               */
 /* ======================================================================== */
 
@@ -1216,6 +1510,12 @@ void face_widget_apply_pending(void)
     cJSON *root = cJSON_Parse(buf);
     rt_free(buf);
     const char *op = json_str(root, "op");
+    if (op != NULL && strcmp(op, "detail") == 0)
+    {
+        apply_detail(root); /* a page answer, not a change to the cards */
+        cJSON_Delete(root);
+        return;
+    }
     uint8_t count = 0;
     bool del = op != NULL && strcmp(op, "del") == 0;
     if (root == NULL || !cJSON_IsObject(root) ||
@@ -1290,6 +1590,7 @@ void face_widget_attach(lv_obj_t *face_bg)
 #endif
     }
     menu_close();
+    detail_close();
     s_parent = face_bg;
     ui_forget(); /* any old strip went with the previous face */
     ui_build();
@@ -1299,6 +1600,7 @@ void face_widget_detach(void)
 {
     /* The face deletes its background (and our strip with it). */
     menu_close();
+    detail_close();
     s_parent = NULL;
     ui_forget();
     ticker_update();
@@ -1306,7 +1608,8 @@ void face_widget_detach(void)
 
 void face_widget_on_resume(void)
 {
-    menu_close(); /* a menu left open across screen-off is stale */
+    menu_close(); /* a menu or page left open across screen-off is stale */
+    detail_close();
     refresh_dynamic();
 #ifndef BSP_USING_PC_SIMULATOR
     if (!s_phone_caps || !SkaiWatchSys.connected_to_phone)
@@ -1430,6 +1733,11 @@ void face_widget_tap(void)
         timer_tap(c);
         return;
     }
+    if (c->type == FW_T_LIST)
+    {
+        detail_open(c); /* its actions stay on the long press */
+        return;
+    }
     if (c->n_act > 0)
     {
         send_act(c, c->act[0].id); /* first action = primary, as in Raycast */
@@ -1476,8 +1784,9 @@ static void demo_post(void)
         "\"act\":[{\"id\":\"toggle\",\"label\":\"播放/暫停\"},{\"id\":\"next\",\"label\":\"下一首\"}]},"
         "{\"id\":\"wx\",\"t\":\"stat\",\"icon\":\"weather\",\"c\":6,\"title\":\"23° 多雲\","
         "\"sub\":\"台北  降雨 20%%\",\"stale\":3600},"
-        "{\"id\":\"awake\",\"t\":\"status\",\"icon\":\"cpu\",\"c\":3,\"title\":\"電腦保持喚醒\","
-        "\"sub\":\"剩 42 分鐘\",\"act\":[{\"id\":\"toggle\",\"label\":\"關閉\"}]}]}",
+        "{\"id\":\"gh\",\"t\":\"list\",\"title\":\"GitHub · 3 待審\",\"sub\":\"沒有待審的 PR\","
+        "\"items\":[{\"id\":\"p56\",\"t\":\"Fix BLE reconnect\",\"a\":\"#56\",\"c\":2},"
+        "{\"id\":\"p57\",\"t\":\"Widget P2a templates\",\"a\":\"#57\",\"c\":3}]}]}",
         (unsigned)(s_seq + 1), (unsigned)now, (unsigned)(now + 25 * 60), (unsigned)(now + 85 * 60),
         (unsigned)now);
     if (n > 0 && n < (int)sizeof(json))
@@ -1542,6 +1851,29 @@ static int fw_del(int argc, char **argv)
     return 0;
 }
 MSH_CMD_EXPORT(fw_del, face widget strip: remove one card);
+
+/* fw_detail <id> — answer an open detail page like the phone would (5 rows). */
+static int fw_detail(int argc, char **argv)
+{
+    if (argc < 2 || !id_ok(argv[1]))
+    {
+        rt_kprintf("usage: fw_detail <id>\n");
+        return -1;
+    }
+    char json[512];
+    int n = rt_snprintf(json, sizeof(json),
+                        "{\"v\":2,\"op\":\"detail\",\"id\":\"%s\",\"note\":\"剛剛更新\",\"items\":["
+                        "{\"id\":\"p56\",\"t\":\"Fix BLE reconnect\",\"a\":\"#56\",\"c\":2},"
+                        "{\"id\":\"p57\",\"t\":\"Widget P2a templates\",\"a\":\"#57\",\"c\":3},"
+                        "{\"id\":\"p58\",\"t\":\"PMU calibration on LCPU\",\"a\":\"#58\",\"c\":1},"
+                        "{\"id\":\"p59\",\"t\":\"Idle link params\",\"a\":\"#59\",\"c\":4},"
+                        "{\"id\":\"p60\",\"t\":\"一個很長很長的中文標題會被截斷顯示\",\"a\":\"#60\"}]}",
+                        argv[1]);
+    if (n > 0 && n < (int)sizeof(json))
+        face_widget_post_json((const uint8_t *)json, (uint16_t)n);
+    return 0;
+}
+MSH_CMD_EXPORT(fw_detail, face widget strip: fake a phone detail answer);
 
 /* Taps, long presses and paging touch LVGL, so drive them through the touch sim
    (touch_tap / touch_press / touch_swipe on the strip), never from this thread. */
