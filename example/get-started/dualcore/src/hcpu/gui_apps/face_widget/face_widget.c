@@ -19,6 +19,7 @@
 #include <cJSON.h>
 #include "lvgl.h"
 #include "face_widget.h"
+#include "face_widget_icons.h"
 #include "ui_handler.h"
 #include "ui_helper.h"
 #include "lv_ext_resource_manager.h"
@@ -45,7 +46,8 @@
 #define FW_MAX_ACTS 4
 #define FW_ACT_LBL_CP 6
 #define FW_CARD_ITEMS 2   /* list rows drawn on the card */
-#define FW_DETAIL_ITEMS 8 /* rows on the detail page */
+#define FW_DETAIL_ITEMS 12 /* rows on the detail page */
+#define FW_ITEM_GROUP_CP 8 /* check list: the group a row sits under ("aisle") */
 #define FW_ITEM_CP 24
 #define FW_ITEM_ACC_CP 8
 /* Bench switch (like TP_LATENCY_BENCH): 1 = when no widget data exists, show the
@@ -78,6 +80,7 @@
 #define FW_ICON_D 44
 #define FW_BAR_H 3
 #define FW_GAUGE_D 42
+#define FW_HEAD_ICON 16 /* list header: the tile shrunk to one text line */
 
 /* ---- the notification card's glass look (message_widget_bg, 442x252), measured
    from its alpha: a white overlay — 1 px rim at ~63 %, an inner glow fading from
@@ -109,9 +112,11 @@ typedef enum
     FW_T_GAUGE,
     FW_T_MEDIA,
     FW_T_LIST,
+    FW_T_CHECK,
 } fw_type_t;
 
-static const char *const s_type_names[] = {"stat", "event", "status", "timer", "gauge", "media", "list"};
+static const char *const s_type_names[] = {"stat",  "event", "status", "timer",
+                                           "gauge", "media", "list",   "check"};
 
 typedef enum
 {
@@ -125,10 +130,15 @@ typedef enum
     FW_ICON_MUSIC,
     FW_ICON_WEATHER,
     FW_ICON_CPU,
+    FW_ICON_LINEAR,
+    FW_ICON_JIRA,
+    FW_ICON_TODOIST,
+    FW_ICON_UNREAD,
 } fw_icon_t;
 
 static const char *const s_icon_names[] = {"",      "github", "calendar", "check",   "x",
-                                           "dot",   "timer",  "music",    "weather", "cpu"};
+                                           "dot",   "timer",  "music",    "weather", "cpu",
+                                           "linear", "jira",  "todoist",  "unread"};
 
 typedef struct
 {
@@ -149,7 +159,9 @@ typedef struct
     char id[FW_ID_MAX + 1];
     char title[FW_ITEM_CP * 4 + 1];
     char acc[FW_ITEM_ACC_CP * 4 + 1];
+    char group[FW_ITEM_GROUP_CP * 4 + 1];
     uint8_t color;
+    bool done; /* check list */
 } fw_item_t;
 
 typedef struct
@@ -220,6 +232,8 @@ static lv_timer_t *s_detail_timer;
 static char s_detail_card[FW_ID_MAX + 1];
 static fw_item_t s_detail_items[FW_DETAIL_ITEMS];
 static uint8_t s_detail_n;
+static bool s_detail_check; /* rows toggle instead of opening */
+static uint8_t s_detail_color;
 
 /* ---- timer alarm (soft timer thread) ---- */
 static struct rt_timer s_alarm;
@@ -344,6 +358,8 @@ static uint8_t parse_items(const cJSON *arr, fw_item_t *out, uint8_t max)
         utf8_copy(o->title, sizeof(o->title), json_str(it, "t"), FW_ITEM_CP);
         utf8_copy(o->acc, sizeof(o->acc), json_str(it, "a"), FW_ITEM_ACC_CP);
         o->color = (uint8_t)(json_u32(it, "c") & 7u);
+        utf8_copy(o->group, sizeof(o->group), json_str(it, "g"), FW_ITEM_GROUP_CP);
+        o->done = json_u32(it, "d") != 0;
     }
     return n;
 }
@@ -514,6 +530,8 @@ static cJSON *card_to_json(const fw_card_t *c)
             cJSON_AddStringToObject(it, "t", c->item[i].title);
             add_str(it, "a", c->item[i].acc);
             add_u32(it, "c", c->item[i].color);
+            add_str(it, "g", c->item[i].group);
+            add_u32(it, "d", c->item[i].done ? 1u : 0u);
             cJSON_AddItemToArray(arr, it);
         }
     }
@@ -980,9 +998,23 @@ static void build_gauges(lv_obj_t *card, const fw_card_t *c)
 static void build_list(lv_obj_t *card, const fw_card_t *c)
 {
     const lv_coord_t x0 = FW_CARD_R, w = FW_CARD_W - 2 * FW_CARD_R;
-    lv_obj_t *head = text_label(card, -6, 0xB0B0B0, w);
+    /* The service tile, shrunk to the header line (LVGL scales the 44 px tile). */
+    lv_coord_t head_x = x0;
+    const lv_img_dsc_t *tile = face_widget_icon(s_icon_names[c->icon]);
+    if (tile != NULL)
+    {
+        lv_obj_t *img = lv_img_create(card);
+        lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+        lv_img_set_src(img, tile);
+        lv_img_set_pivot(img, 0, 0);
+        lv_img_set_zoom(img, (uint16_t)(256 * FW_HEAD_ICON / FW_ICON_D));
+        lv_img_set_antialias(img, true);
+        lv_obj_set_pos(img, x0, 6);
+        head_x += FW_HEAD_ICON + 6;
+    }
+    lv_obj_t *head = text_label(card, -6, 0xB0B0B0, w - (head_x - x0));
     lv_label_set_text(head, c->title);
-    lv_obj_set_pos(head, x0, 5);
+    lv_obj_set_pos(head, head_x, 5);
     if (c->n_item == 0)
     {
         lv_obj_t *empty = text_label(card, -4, 0xFFFFFF, w);
@@ -995,11 +1027,23 @@ static void build_list(lv_obj_t *card, const fw_card_t *c)
         const fw_item_t *it = &c->item[r];
         lv_coord_t y = (lv_coord_t)(25 + r * 21);
         lv_obj_t *dot = plain_obj(card);
-        lv_obj_set_size(dot, 6, 6);
-        lv_obj_set_pos(dot, x0, y + 8);
         lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(dot, lv_color_hex(s_palette[it->color]), 0);
-        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+        if (c->type == FW_T_CHECK)
+        {
+            /* An open checkbox: the card shows what is still to do. */
+            lv_obj_set_size(dot, 10, 10);
+            lv_obj_set_pos(dot, x0 - 2, y + 6);
+            lv_obj_set_style_border_color(dot, lv_color_hex(s_palette[c->color]), 0);
+            lv_obj_set_style_border_width(dot, 2, 0);
+            lv_obj_set_style_border_opa(dot, LV_OPA_COVER, 0);
+        }
+        else
+        {
+            lv_obj_set_size(dot, 6, 6);
+            lv_obj_set_pos(dot, x0, y + 8);
+            lv_obj_set_style_bg_color(dot, lv_color_hex(s_palette[it->color]), 0);
+            lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+        }
         lv_obj_t *acc = text_label(card, -6, 0xB0B0B0, 0);
         lv_label_set_text(acc, it->acc);
         lv_obj_update_layout(acc);
@@ -1025,24 +1069,36 @@ static void build_card(uint8_t i)
         build_gauges(card, c);
         return;
     }
-    if (c->type == FW_T_LIST)
+    if (c->type == FW_T_LIST || c->type == FW_T_CHECK)
     {
         build_list(card, c);
         return;
     }
 
-    lv_obj_t *icon = plain_obj(card);
-    lv_obj_set_size(icon, FW_ICON_D, FW_ICON_D);
-    lv_obj_align(icon, LV_ALIGN_LEFT_MID, (FW_CARD_H - FW_ICON_D) / 2, 0);
-    lv_obj_set_style_radius(icon, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(icon, lv_color_hex(s_palette[c->color]), 0);
-    lv_obj_set_style_bg_opa(icon, LV_OPA_COVER, 0);
-    const char *glyph = icon_text(c);
-    if (glyph[0] != '\0')
+    /* The service's app tile (Raycast style); unknown names keep the coloured circle. */
+    const lv_img_dsc_t *tile = face_widget_icon(s_icon_names[c->icon]);
+    if (tile != NULL)
     {
-        lv_obj_t *g = text_label(icon, -4, 0xFFFFFF, 0);
-        lv_label_set_text(g, glyph);
-        lv_obj_center(g);
+        lv_obj_t *img = lv_img_create(card);
+        lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+        lv_img_set_src(img, tile);
+        lv_obj_align(img, LV_ALIGN_LEFT_MID, (FW_CARD_H - FW_ICON_D) / 2, 0);
+    }
+    else
+    {
+        lv_obj_t *icon = plain_obj(card);
+        lv_obj_set_size(icon, FW_ICON_D, FW_ICON_D);
+        lv_obj_align(icon, LV_ALIGN_LEFT_MID, (FW_CARD_H - FW_ICON_D) / 2, 0);
+        lv_obj_set_style_radius(icon, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(icon, lv_color_hex(s_palette[c->color]), 0);
+        lv_obj_set_style_bg_opa(icon, LV_OPA_COVER, 0);
+        const char *glyph = icon_text(c);
+        if (glyph[0] != '\0')
+        {
+            lv_obj_t *g = text_label(icon, -4, 0xFFFFFF, 0);
+            lv_label_set_text(g, glyph);
+            lv_obj_center(g);
+        }
     }
 
     lv_coord_t text_x = (FW_CARD_H - FW_ICON_D) / 2 + FW_ICON_D + 12;
@@ -1290,6 +1346,25 @@ static void detail_row_cb(lv_event_t *e)
     uintptr_t r = (uintptr_t)lv_event_get_user_data(e);
     if (r >= s_detail_n)
         return;
+    if (s_detail_check)
+    {
+        /* Tick on the watch right away; the phone keeps the list and re-sends the card. */
+        fw_item_t *it = &s_detail_items[r];
+        it->done = !it->done;
+        char json[96];
+        rt_snprintf(json, sizeof(json), "{\"act\":\"toggle\",\"w\":\"%s\",\"i\":\"%s\",\"d\":%d}",
+                    s_detail_card, it->id, it->done ? 1 : 0);
+        send_json(json);
+        lv_obj_t *row = lv_event_get_target(e);
+        lv_obj_t *box = lv_obj_get_child(row, 0);
+        lv_obj_t *t = lv_obj_get_child(row, 2);
+        if (box != NULL)
+            lv_obj_set_style_bg_opa(box, it->done ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        if (t != NULL)
+            lv_obj_set_style_text_opa(t, it->done ? LV_OPA_50 : LV_OPA_COVER, 0);
+        detail_touched();
+        return;
+    }
     char json[96];
     rt_snprintf(json, sizeof(json), "{\"act\":\"open\",\"w\":\"%s\",\"i\":\"%s\"}", s_detail_card,
                 s_detail_items[r].id);
@@ -1321,6 +1396,12 @@ static void detail_fill(const char *note)
     for (uint8_t r = 0; r < s_detail_n; r++)
     {
         const fw_item_t *it = &s_detail_items[r];
+        if (it->group[0] != '\0' && (r == 0 || strcmp(it->group, s_detail_items[r - 1].group) != 0))
+        {
+            /* A group heading ("aisle") above its first row. */
+            lv_obj_t *h = text_label(s_detail_list, -6, 0x8E8E93, 300);
+            lv_label_set_text(h, it->group);
+        }
         lv_obj_t *row = lv_obj_create(s_detail_list);
         lv_obj_remove_style_all(row);
         lv_obj_set_size(row, 320, 56);
@@ -1332,12 +1413,26 @@ static void detail_fill(const char *note)
         lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
         lv_obj_add_event_cb(row, detail_row_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)r);
 
+        /* Child 0 = the marker, 1 = the accessory, 2 = the title (detail_row_cb relies on it). */
         lv_obj_t *dot = plain_obj(row);
-        lv_obj_set_size(dot, 8, 8);
-        lv_obj_align(dot, LV_ALIGN_LEFT_MID, 14, 0);
         lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(dot, lv_color_hex(s_palette[it->color]), 0);
-        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+        if (s_detail_check)
+        {
+            lv_obj_set_size(dot, 18, 18);
+            lv_obj_align(dot, LV_ALIGN_LEFT_MID, 10, 0);
+            lv_obj_set_style_border_color(dot, lv_color_hex(s_palette[s_detail_color]), 0);
+            lv_obj_set_style_border_width(dot, 2, 0);
+            lv_obj_set_style_border_opa(dot, LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_color(dot, lv_color_hex(s_palette[s_detail_color]), 0);
+            lv_obj_set_style_bg_opa(dot, it->done ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        }
+        else
+        {
+            lv_obj_set_size(dot, 8, 8);
+            lv_obj_align(dot, LV_ALIGN_LEFT_MID, 14, 0);
+            lv_obj_set_style_bg_color(dot, lv_color_hex(s_palette[it->color]), 0);
+            lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+        }
 
         lv_obj_t *acc = text_label(row, -4, 0xB0B0B0, 0);
         lv_label_set_text(acc, it->acc);
@@ -1345,9 +1440,11 @@ static void detail_fill(const char *note)
         lv_obj_update_layout(acc);
         lv_coord_t aw = it->acc[0] ? lv_obj_get_width(acc) + 8 : 0;
 
-        lv_obj_t *t = text_label(row, -2, 0xFFFFFF, 320 - 32 - 14 - aw);
+        lv_obj_t *t = text_label(row, -2, 0xFFFFFF, 320 - 36 - 14 - aw);
         lv_label_set_text(t, it->title);
-        lv_obj_align(t, LV_ALIGN_LEFT_MID, 32, 0);
+        lv_obj_align(t, LV_ALIGN_LEFT_MID, 36, 0);
+        if (s_detail_check && it->done)
+            lv_obj_set_style_text_opa(t, LV_OPA_50, 0);
     }
     if (s_detail_note != NULL && lv_obj_is_valid(s_detail_note))
         lv_label_set_text(s_detail_note, note ? note : "");
@@ -1358,8 +1455,11 @@ static void detail_open(const fw_card_t *c)
     detail_close();
     rt_snprintf(s_detail_card, sizeof(s_detail_card), "%s", c->id);
     /* Show what the card already has; the phone sends the full list on request. */
+    memset(s_detail_items, 0, sizeof(s_detail_items));
     memcpy(s_detail_items, c->item, sizeof(c->item));
     s_detail_n = c->n_item;
+    s_detail_check = c->type == FW_T_CHECK;
+    s_detail_color = c->color;
 
     s_detail = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(s_detail);
@@ -1733,7 +1833,7 @@ void face_widget_tap(void)
         timer_tap(c);
         return;
     }
-    if (c->type == FW_T_LIST)
+    if (c->type == FW_T_LIST || c->type == FW_T_CHECK)
     {
         detail_open(c); /* its actions stay on the long press */
         return;
@@ -1784,7 +1884,7 @@ static void demo_post(void)
         "\"act\":[{\"id\":\"toggle\",\"label\":\"播放/暫停\"},{\"id\":\"next\",\"label\":\"下一首\"}]},"
         "{\"id\":\"wx\",\"t\":\"stat\",\"icon\":\"weather\",\"c\":6,\"title\":\"23° 多雲\","
         "\"sub\":\"台北  降雨 20%%\",\"stale\":3600},"
-        "{\"id\":\"gh\",\"t\":\"list\",\"title\":\"GitHub · 3 待審\",\"sub\":\"沒有待審的 PR\","
+        "{\"id\":\"gh\",\"t\":\"list\",\"icon\":\"github\",\"title\":\"GitHub · 3 待審\",\"sub\":\"沒有待審的 PR\","
         "\"items\":[{\"id\":\"p56\",\"t\":\"Fix BLE reconnect\",\"a\":\"#56\",\"c\":2},"
         "{\"id\":\"p57\",\"t\":\"Widget P2a templates\",\"a\":\"#57\",\"c\":3}]}]}",
         (unsigned)(s_seq + 1), (unsigned)now, (unsigned)(now + 25 * 60), (unsigned)(now + 85 * 60),
@@ -1860,8 +1960,19 @@ static int fw_detail(int argc, char **argv)
         rt_kprintf("usage: fw_detail <id>\n");
         return -1;
     }
-    char json[512];
-    int n = rt_snprintf(json, sizeof(json),
+    char json[768];
+    int n;
+    if (strncmp(argv[1], "ai", 2) == 0)
+        n = rt_snprintf(json, sizeof(json),
+                        "{\"v\":2,\"op\":\"detail\",\"id\":\"%s\",\"note\":\"\",\"items\":["
+                        "{\"id\":\"i0\",\"t\":\"牛奶\",\"g\":\"乳製品\"},"
+                        "{\"id\":\"i1\",\"t\":\"雞蛋\",\"g\":\"乳製品\",\"d\":1},"
+                        "{\"id\":\"i2\",\"t\":\"香蕉\",\"g\":\"蔬果\"},"
+                        "{\"id\":\"i3\",\"t\":\"番茄\",\"g\":\"蔬果\"},"
+                        "{\"id\":\"i4\",\"t\":\"吐司\",\"g\":\"麵包\"}]}",
+                        argv[1]);
+    else
+        n = rt_snprintf(json, sizeof(json),
                         "{\"v\":2,\"op\":\"detail\",\"id\":\"%s\",\"note\":\"剛剛更新\",\"items\":["
                         "{\"id\":\"p56\",\"t\":\"Fix BLE reconnect\",\"a\":\"#56\",\"c\":2},"
                         "{\"id\":\"p57\",\"t\":\"Widget P2a templates\",\"a\":\"#57\",\"c\":3},"
@@ -1874,6 +1985,20 @@ static int fw_detail(int argc, char **argv)
     return 0;
 }
 MSH_CMD_EXPORT(fw_detail, face widget strip: fake a phone detail answer);
+
+/* fw_check — an AI-made check list card, as the phone would put it. */
+static int fw_check(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    static const char json[] =
+        "{\"v\":2,\"op\":\"put\",\"w\":[{\"id\":\"ai1\",\"t\":\"check\",\"icon\":\"check\","
+        "\"c\":2,\"title\":\"買菜清單 · 1/5\",\"sub\":\"全部買齊了\",\"items\":["
+        "{\"id\":\"i0\",\"t\":\"牛奶\",\"g\":\"乳製品\"},{\"id\":\"i2\",\"t\":\"香蕉\",\"g\":\"蔬果\"}]}]}";
+    face_widget_post_json((const uint8_t *)json, (uint16_t)(sizeof(json) - 1));
+    return 0;
+}
+MSH_CMD_EXPORT(fw_check, face widget strip: put an AI check list card);
 
 /* Taps, long presses and paging touch LVGL, so drive them through the touch sim
    (touch_tap / touch_press / touch_swipe on the strip), never from this thread. */
