@@ -1688,7 +1688,11 @@ static void app_clock_load_dyn_wf(void)
         return;
     }
     ent_stat = rt_malloc(sizeof(*ent_stat));
-    RT_ASSERT(stat);
+    if (!ent_stat)
+    {
+        closedir(dir);
+        return;
+    }
 
     do
     {
