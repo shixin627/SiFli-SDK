@@ -20,6 +20,7 @@
 #include "lvgl.h"
 #include "face_widget.h"
 #include "face_widget_icons.h"
+#include "pc_link.h" /* TP_LATENCY_BENCH */
 #include "ui_handler.h"
 #include "ui_helper.h"
 #include "lv_ext_resource_manager.h"
@@ -228,12 +229,14 @@ static char s_menu_card[FW_ID_MAX + 1];
 static lv_obj_t *s_detail;
 static lv_obj_t *s_detail_list;
 static lv_obj_t *s_detail_note;
+static lv_obj_t *s_detail_close;
 static lv_timer_t *s_detail_timer;
 static char s_detail_card[FW_ID_MAX + 1];
 static fw_item_t s_detail_items[FW_DETAIL_ITEMS];
 static uint8_t s_detail_n;
 static bool s_detail_check; /* rows toggle instead of opening */
 static uint8_t s_detail_color;
+static uint16_t s_toggles_sent; /* check rows ticked / unticked on the watch (bench) */
 
 /* ---- timer alarm (soft timer thread) ---- */
 static struct rt_timer s_alarm;
@@ -1326,6 +1329,7 @@ static void detail_close(void)
     s_detail = NULL;
     s_detail_list = NULL;
     s_detail_note = NULL;
+    s_detail_close = NULL;
 }
 
 static void detail_idle_cb(lv_timer_t *t)
@@ -1355,6 +1359,7 @@ static void detail_row_cb(lv_event_t *e)
         rt_snprintf(json, sizeof(json), "{\"act\":\"toggle\",\"w\":\"%s\",\"i\":\"%s\",\"d\":%d}",
                     s_detail_card, it->id, it->done ? 1 : 0);
         send_json(json);
+        s_toggles_sent++;
         lv_obj_t *row = lv_event_get_target(e);
         lv_obj_t *box = lv_obj_get_child(row, 0);
         lv_obj_t *t = lv_obj_get_child(row, 2);
@@ -1499,6 +1504,7 @@ static void detail_open(const fw_card_t *c)
     lv_obj_set_style_bg_opa(close, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(close, lv_color_hex(0x48484A), LV_STATE_PRESSED);
     lv_obj_add_event_cb(close, detail_close_cb, LV_EVENT_CLICKED, NULL);
+    s_detail_close = close;
     lv_obj_t *cl = text_label(close, -4, 0xFFFFFF, 0);
     lv_label_set_text(cl, "關閉");
     lv_obj_center(cl);
@@ -1859,6 +1865,88 @@ void face_widget_long_press(void)
     LOG_I("menu '%s'", c->id);
     menu_open(c);
 }
+
+#if TP_LATENCY_BENCH
+/* ======================================================================== */
+/* Real-watch simulated-touch bench (tp_bench.c 'w'): read-only probes      */
+/* ======================================================================== */
+
+int face_widget_bench_page(void)
+{
+    return strip_alive() ? s_page : -1;
+}
+
+/* The first check list card on the strip, or -1. */
+int face_widget_bench_check_page(void)
+{
+    for (uint8_t i = 0; i < s_count; i++)
+        if (s_cards[i].type == FW_T_CHECK)
+            return i;
+    return -1;
+}
+
+bool face_widget_bench_detail_open(void)
+{
+    return s_detail != NULL && lv_obj_is_valid(s_detail);
+}
+
+int face_widget_bench_detail_rows(void)
+{
+    return face_widget_bench_detail_open() ? s_detail_n : -1;
+}
+
+/* 1 ticked, 0 not, -1 no such row. */
+int face_widget_bench_row_done(int r)
+{
+    return (face_widget_bench_detail_open() && r >= 0 && r < s_detail_n) ? s_detail_items[r].done : -1;
+}
+
+static bool center_of(lv_obj_t *o, lv_point_t *p)
+{
+    if (o == NULL || !lv_obj_is_valid(o))
+        return false;
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    p->x = (lv_coord_t)((a.x1 + a.x2) / 2);
+    p->y = (lv_coord_t)((a.y1 + a.y2) / 2);
+    return true;
+}
+
+/* Screen centre of detail row r (group headings are skipped: rows are the clickable children). */
+bool face_widget_bench_row_point(int r, lv_point_t *p)
+{
+    if (!face_widget_bench_detail_open() || s_detail_list == NULL)
+        return false;
+    int k = 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_cnt(s_detail_list); i++)
+    {
+        lv_obj_t *c = lv_obj_get_child(s_detail_list, (int32_t)i);
+        if (!lv_obj_has_flag(c, LV_OBJ_FLAG_CLICKABLE))
+            continue;
+        if (k++ == r)
+            return center_of(c, p);
+    }
+    return false;
+}
+
+bool face_widget_bench_close_point(lv_point_t *p)
+{
+    return center_of(s_detail_close, p);
+}
+
+bool face_widget_bench_strip_point(lv_point_t *p)
+{
+    if (!strip_alive() || !center_of(s_strip, p))
+        return false;
+    p->y -= FW_DOTS_H / 2; /* the card, not the dots under it */
+    return true;
+}
+
+int face_widget_bench_toggles(void)
+{
+    return s_toggles_sent;
+}
+#endif /* TP_LATENCY_BENCH */
 
 /* ======================================================================== */
 /* MSH: fake payloads for the PC sim / bench                                */
