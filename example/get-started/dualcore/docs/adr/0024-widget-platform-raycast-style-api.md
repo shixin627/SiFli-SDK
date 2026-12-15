@@ -2,7 +2,11 @@
 
 - **Status**: accepted (2026-12-15)，延伸 ADR-0023（widget 列 P1 已上線：lite 0.1.204、Android 1.2.7）。
   **P2a 已實作**：韌體新增 `timer`／`status`／`gauge`／`media` 樣板、`act` 動作與長按選單、v2 `op:put/del`；
-  手機新增計時器、天氣、正在播放與「加入會議」。`list`／`chart`、詳細頁（P2b）與 P2c、P3 尚未開始。
+  手機新增計時器、天氣、正在播放與「加入會議」。
+  **P2b 已實作**：韌體 `list` 樣板（卡片 2 列）與詳細頁（最多 8 列，`{"detail":id}` ↔ `op:"detail"`，
+  點一列回報 `{"act":"open","w":..,"i":..}`）；手機 GitHub／Linear／Jira／Todoist 清單與未讀訊息數。
+  與 §1 的差異：四個服務先用使用者貼上的個人 API token（加密存在手機），不是 OAuth。
+  `chart`、P2c、P3 尚未開始。
   與本文差異：`timer` 只做倒數（沒有碼表 `start`）；`stat` 沒有 `frac` 進度環；空白狀態 `empty` 未實作。
 - **Agent**: Claude
 - **Scope**: 手錶 lite OS（`face_widget`）＋ SkaiLink 手機／桌面 app ＋ Skaiwalk 雲端。手錶端定樣板與
