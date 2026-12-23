@@ -938,6 +938,18 @@ static void fs_update_info_cb(lv_timer_t *timer)
     struct statfs fs_stat;
     char info_buf[224];
 
+    /* Battery labels read the latest value the LCPU reported instead of waiting
+       for a UI message: bloc_notify_battery_voltage only forwards changes of
+       >= 16 mV (flood guard), so a fresh read after pressing the button almost
+       never reached this page and the labels stayed at " - mV". */
+    if (SkaiWatchSys.battery_vol_value != 0)
+    {
+        lv_label_set_text_fmt(battery_voltage_label, " %d mV",
+                              (int)SkaiWatchSys.battery_vol_value);
+        lv_label_set_text_fmt(battery_percentage_label, " %d%%",
+                              (int)SkaiWatchSys.battery_level_value);
+    }
+
     if (statfs("/", &fs_stat) != 0)
     {
         lv_label_set_text(fs_info_label, "FS: Error reading stats");

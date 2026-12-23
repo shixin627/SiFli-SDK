@@ -62,6 +62,65 @@ static struct sifli_adc sifli_adc_obj[sizeof(adc_config) / sizeof(adc_config[0])
 static HAL_ADC_CalibContextTypeDef g_adc_calib_ctx;
 
 static struct rt_semaphore         gpadc_lock;
+
+#if defined(SF32LB56X) && !defined(BSP_USING_PC_SIMULATOR)
+/* The GPADC is ONE block in LPSYS, driven from BOTH cores: HCPU samples the FSR
+   (ch3, up to 10 Hz) and LCPU samples the battery (ch5). gpadc_lock only
+   serialises threads on one core, so a conversion on one core could have its
+   channel/start/stop switched by the other mid-way -> battery read as 0, low,
+   or the FSR's voltage. Cross-core exclusion uses LCPU mailbox mutex ch1
+   (no other user on 56X; lrc_cal's ch0 path is 52X/57X only). It lives in
+   LPSYS like the GPADC itself, so it is reachable whenever the ADC is.
+   ponytail: a holder that dies mid-read is waited out after 500 ms. */
+#define GPADC_XLOCK_CH          1
+#define GPADC_XLOCK_TIMEOUT_MS  500
+/* Only one byte of state: every byte of .bss comes straight out of the heap,
+   and some pages (developer) run within ~1.4 KB of it. */
+static bool gpadc_xheld;
+
+static void gpadc_xlock(void)
+{
+    MUTEX_HandleTypeDef m = { HAL_MAILBOX_GetMutex(CORE_ID_LCPU, GPADC_XLOCK_CH) };
+    gpadc_xheld = true;
+    for (uint32_t t = 0; HAL_MAILBOX_Lock(&m, 0) != MUTEX_UNLOCKED; t++)
+    {
+        if (t >= GPADC_XLOCK_TIMEOUT_MS)
+        {
+            LOG_W("gpadc cross-core lock timeout, reading unlocked");
+            gpadc_xheld = false;   /* not ours: must not unlock it */
+            break;
+        }
+        rt_thread_mdelay(1);
+    }
+}
+
+static void gpadc_xunlock(void)
+{
+    if (gpadc_xheld)
+    {
+        MUTEX_HandleTypeDef m = { HAL_MAILBOX_GetMutex(CORE_ID_LCPU, GPADC_XLOCK_CH) };
+        HAL_MAILBOX_UnLock(&m, 0);
+    }
+    gpadc_xheld = false;
+}
+#else
+#define gpadc_xlock()   do {} while (0)
+#define gpadc_xunlock() do {} while (0)
+#endif
+
+static rt_err_t gpadc_lock_take(void)
+{
+    rt_err_t r = rt_sem_take(&gpadc_lock, rt_tick_from_millisecond(2000));
+    if (r == RT_EOK)
+        gpadc_xlock();
+    return r;
+}
+
+static rt_err_t gpadc_lock_release(void)
+{
+    gpadc_xunlock();
+    return rt_sem_release(&gpadc_lock);
+}
 #ifdef BSP_GPADC_SUPPORT_MULTI_CH_SAMPLING
 struct bf0_hwtimer
 {
@@ -348,7 +407,7 @@ static rt_err_t sifli_get_adc_value(struct rt_adc_device *device, rt_uint32_t ch
     RT_ASSERT(device != RT_NULL);
     RT_ASSERT(value != RT_NULL);
 
-    rt_err_t r = rt_sem_take(&gpadc_lock, rt_tick_from_millisecond(2000));
+    rt_err_t r = gpadc_lock_take();
 #ifdef BSP_GPADC_SUPPORT_MULTI_CH_SAMPLING
     uint32_t adc_origin = HAL_ADC_GetValue(sifli_adc_handler, channel);
     float fave = (float) adc_origin;
@@ -366,7 +425,7 @@ static rt_err_t sifli_get_adc_value(struct rt_adc_device *device, rt_uint32_t ch
     else
     {
         LOG_E("ADC channel must be between 0 and %d.", ADC_CHANNEL_MAX);
-        r = rt_sem_release(&gpadc_lock);
+        r = gpadc_lock_release();
         RT_ASSERT(RT_EOK == r);
         return -RT_ERROR;
     }
@@ -416,7 +475,7 @@ static rt_err_t sifli_get_adc_value(struct rt_adc_device *device, rt_uint32_t ch
         {
             HAL_ADC_Stop(sifli_adc_handler);
             LOG_E("Polling ADC fail %d\n", res);
-            r = rt_sem_release(&gpadc_lock);
+            r = gpadc_lock_release();
             RT_ASSERT(RT_EOK == r);
             return RT_ERROR;
         }
@@ -429,7 +488,7 @@ static rt_err_t sifli_get_adc_value(struct rt_adc_device *device, rt_uint32_t ch
         {
             HAL_ADC_Stop(sifli_adc_handler);
             LOG_E("ADC input voltage too large, register value %d\n", data[i]);
-            r = rt_sem_release(&gpadc_lock);
+            r = gpadc_lock_release();
             *value = 50000; // output 5v as invalid voltage !
             return RT_ERROR;
         }
@@ -501,7 +560,7 @@ static rt_err_t sifli_get_adc_value(struct rt_adc_device *device, rt_uint32_t ch
     //rt_kprintf("ch[%d]voltage=%d;\n", channel, *value);
 #endif
 
-    r = rt_sem_release(&gpadc_lock);
+    r = gpadc_lock_release();
     RT_ASSERT(RT_EOK == r);
 
     return RT_EOK;
@@ -575,7 +634,7 @@ static rt_err_t sifli_adc_control(struct rt_adc_device *device, rt_uint32_t cmd,
     RT_ASSERT(RT_ADC_CMD_READ == cmd);
     RT_ASSERT(read_arg);
 
-    rt_err_t r = rt_sem_take(&gpadc_lock, rt_tick_from_millisecond(2000));
+    rt_err_t r = gpadc_lock_take();
     RT_ASSERT(RT_EOK == r);
 
 #ifdef BSP_GPADC_SUPPORT_MULTI_CH_SAMPLING
@@ -592,7 +651,7 @@ static rt_err_t sifli_adc_control(struct rt_adc_device *device, rt_uint32_t cmd,
     else
     {
         LOG_E("ADC channel must be between 0 and %d.", ADC_CHANNEL_MAX);
-        r = rt_sem_release(&gpadc_lock);
+        r = gpadc_lock_release();
         RT_ASSERT(RT_EOK == r);
         return -RT_ERROR;
     }
@@ -612,7 +671,7 @@ static rt_err_t sifli_adc_control(struct rt_adc_device *device, rt_uint32_t cmd,
     {
         HAL_ADC_Stop(sifli_adc_handler);
         LOG_E("Polling ADC fail %d\n", res);
-        r = rt_sem_release(&gpadc_lock);
+        r = gpadc_lock_release();
         RT_ASSERT(RT_EOK == r);
         return RT_ERROR;
     }
@@ -630,7 +689,7 @@ static rt_err_t sifli_adc_control(struct rt_adc_device *device, rt_uint32_t cmd,
     read_arg->value = (rt_uint32_t)(HAL_ADC_RegToVoltageFloat((float)data, &g_adc_calib_ctx) * 10);   // based on 0.1 mv for more accurate
     rt_kprintf("adc control origin data %d, Voltage %d\n", data, read_arg->value);
 
-    r = rt_sem_release(&gpadc_lock);
+    r = gpadc_lock_release();
     RT_ASSERT(RT_EOK == r);
 
     return RT_EOK;
